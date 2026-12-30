@@ -91,3 +91,39 @@ function ordered(state) {
   ];
 }
 module.exports = { parseRules, serialize, moduleFrom, ordered };
+
+// A user-entered address is fetched once. Never follow links embedded in modules.
+async function fromURL(input, request = fetch) {
+  const url = new URL(input);
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.href.length > 4096
+  )
+    throw Error();
+  const res = await request(url, {
+    redirect: "error",
+    credentials: "omit",
+    signal: AbortSignal.timeout(12000),
+  });
+  const max = 4 * 1024 * 1024;
+  if (res.status !== 200 || +res.headers.get("content-length") > max)
+    throw Error();
+  const chunks = [];
+  let size = 0;
+  for await (const b of res.body) {
+    size += b.length;
+    if (size > max) throw Error();
+    chunks.push(b);
+  }
+  const parsed = parseRules(Buffer.concat(chunks).toString());
+  return {
+    id: require("node:crypto").randomUUID(),
+    name: "HTTPS",
+    enabled: false,
+    list: parsed.list,
+    skipped: parsed.skipped,
+  };
+}
+module.exports.fromURL = fromURL;

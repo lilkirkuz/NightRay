@@ -283,6 +283,11 @@ function data() {
       "Статистика",
       stats ? "С начала текущего сеанса прокси" : "Прокси выключен",
     ) +
+    section(
+      action("Синхронизировать через папку", "sync"),
+      "Тумблеры и тема",
+      "Только встроенные сервисы и тема. Папку и пароль выбираете при каждом запуске синхронизации. Перед записью можно отменить изменения.",
+    ) +
     section(action("Экспортировать серверы", "export"), "Серверы") +
     section(
       action("Сохранить зашифрованную копию", "backup") +
@@ -290,8 +295,8 @@ function data() {
         (state.canRestore
           ? action("Вернуться к предыдущей версии", "rollback")
           : ""),
-      "Перенос и синхронизация",
-      "Для ручной синхронизации выберите общую папку на обоих устройствах. В копии есть подписки, серверы и правила. Пароль не сохраняется.",
+      "Полная резервная копия",
+      "Для переноса всех профилей сохраните файл и откройте его на другом устройстве. В копии есть подписки, серверы и правила. Пароль не сохраняется.",
     ) +
     section(
       sw("Запоминать подключения", "record", state.record) +
@@ -448,7 +453,7 @@ function render() {
     () =>
       '<img class="brand" src="logo.png" alt="NightRay">' +
       section(
-        row("NightRay", "0.3.0") +
+        row("NightRay", "0.4.0") +
           row("Mihomo", "1.19.36") +
           row("Лицензия", "GPL-3.0"),
         "",
@@ -456,7 +461,9 @@ function render() {
       ),
     () =>
       section(
-        action("Добавить модуль правил", "moduleAdd") +
+        action("Сценарий сервисов", "scenario") +
+          action("Добавить модуль правил", "moduleAdd") +
+          action("Загрузить модуль по HTTPS", "moduleURL") +
           (state.modules || [])
             .map(
               (m, i) =>
@@ -468,6 +475,7 @@ function render() {
                   m.list.length + " правил",
                 ) +
                 (i ? btn("moduleUp:" + m.id, "↑", "Выше") : "") +
+                btn("moduleView:" + m.id, "Список") +
                 btn("moduleRemove:" + m.id, "Удалить") +
                 "</div>",
             )
@@ -642,16 +650,54 @@ async function handle(value, on) {
   } else if (["switch", "uncustom"].includes(a)) await call(a, { name: id });
   else if (a === "custom") await call(a, { host: $("#domain").value });
   else if (a === "lookup") return call(a, { host: $("#host").value });
-  else if (a === "moduleAdd") {
+  else if (a === "moduleURL") {
+    $("dialog").innerHTML =
+      "<h3>Модуль по HTTPS</h3><p>Разовая загрузка без перенаправлений. Адрес не сохраняется. Новый модуль выключен.</p>" +
+      field("Адрес", "ruleurl", "https://", "", "password") +
+      action("Загрузить", "fetchRules") +
+      action("Отмена", "close");
+    $("dialog").showModal();
+    return;
+  } else if (a === "fetchRules") {
+    const url = $("#ruleurl").value.trim();
+    $("dialog").close();
+    await call("moduleURL", { url });
+  } else if (a === "moduleAdd") {
     const { input } = await call("file");
     if (!input) return;
     await call("moduleAdd", { input });
+  } else if (a === "moduleView") {
+    const mod = state.modules.find((m) => m.id === id);
+    $("dialog").innerHTML =
+      "<h3>" +
+      esc(mod.name) +
+      "</h3><textarea readonly></textarea>" +
+      action("Закрыть", "close");
+    $("dialog textarea").value = mod.list.map((r) => r.join(",")).join("\n");
+    $("dialog").showModal();
+    return;
   } else if (a === "moduleRemove") {
     if (
       confirm("Удалить модуль и его правила? Будет сохранена копия для отката.")
     )
       await call(a, args);
-  } else if (a === "backup" || a === "restore") {
+  } else if (a === "scenario") {
+    $("dialog").innerHTML =
+      '<h3>Сценарий сервисов</h3><p>До 64 строк. Команды выполняются по порядку один раз после подтверждения. Пример</p><textarea id="scenarioText" maxlength="4096" spellcheck="false">SET "YouTube" ON&#10;IF "YouTube" ON THEN SET "Яндекс Музыка" OFF</textarea>' +
+      action("Посмотреть изменения", "scenarioRun") +
+      action("Отмена", "close");
+    $("dialog").showModal();
+    return;
+  } else if (a === "scenarioRun") {
+    const input = $("#scenarioText").value;
+    const r = await call("scenario", { input });
+    if (r.error) {
+      alert(r.error);
+      return;
+    }
+    $("dialog").close();
+    return go(1);
+  } else if (a === "backup" || a === "restore" || a === "sync") {
     if (
       a === "restore" &&
       !confirm(
@@ -661,11 +707,15 @@ async function handle(value, on) {
       return;
     $("dialog").innerHTML =
       "<h3>" +
-      (a === "backup" ? "Создать копию" : "Загрузить копию") +
+      (a === "sync"
+        ? "Синхронизация настроек"
+        : a === "backup"
+          ? "Создать копию"
+          : "Загрузить копию") +
       "</h3>" +
       field("Пароль", "pass1", "От 12 символов", "", "password") +
-      (a === "backup" ? field("Повторите", "pass2", "", "", "password") : "") +
-      action("Выбрать файл", "portable:" + a) +
+      (a !== "restore" ? field("Повторите", "pass2", "", "", "password") : "") +
+      action(a === "sync" ? "Выбрать папку" : "Выбрать файл", "portable:" + a) +
       action("Отмена", "close");
     $("dialog").showModal();
     $("#pass1").focus();

@@ -1,6 +1,6 @@
 {
   "name": "nightray",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "license": "GPL-3.0-only",
   "main": "main.js",
   "scripts": {
@@ -10,7 +10,9 @@
     "test:ui": "node tests/ui.js",
     "test:loopback": "node --test tests/loopback.js",
     "test:tun-lab": "sh tests/tun-lab.sh",
-    "test:https-lab": "sh tests/https-lab.sh"
+    "test:https-lab": "sh tests/https-lab.sh",
+    "test:packaged": "node tests/packaged.js",
+    "test:archives": "node tests/archives.js"
   },
   "dependencies": {
     "jsqr": "^1.4.0",

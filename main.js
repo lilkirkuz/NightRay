@@ -189,6 +189,113 @@ async function run(action, a = {}) {
     case "test":
       if (!p && !group(s)) return { error: "Сначала добавьте сервер" };
       return { msg: await probe(p || group(s).nodes[s.index]) };
+    case "scenario": {
+      if (core.child || system.active || tunnel.active)
+        return { error: "Перед применением сценария отключите NightRay." };
+      const changes = require("./scenario").evaluate(a.input, s.enabled);
+      if (!changes.length) return { msg: "Нет изменений" };
+      const { response } = await dialog.showMessageBox(win, {
+        type: "question",
+        message: "Применить изменения и включить режим правил?",
+        detail: changes
+          .map(([k, v]) => k + " → " + (v ? "Прокси" : "Напрямую"))
+          .join("\n"),
+        buttons: ["Отмена", "Применить"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (response !== 1) return {};
+      backupState();
+      Object.assign(s.enabled, Object.fromEntries(changes));
+      s.mode = "rules";
+      msg = "Сценарий применён. Изменено сервисов · " + changes.length;
+      break;
+    }
+    case "sync": {
+      if (core.child || system.active || tunnel.active)
+        return { error: "Отключите NightRay перед синхронизацией." };
+      const r = await dialog.showOpenDialog(win, {
+        properties: ["openDirectory"],
+        title: "Выберите папку для зашифрованных настроек",
+      });
+      if (r.canceled) return {};
+      const dir = r.filePaths[0],
+        sync = require("./preferences");
+      const plan = await sync.plan(dir, a.password, s);
+      const differences = Object.keys(plan.local).filter(
+        (k) => plan.local[k] !== plan.remote[k],
+      );
+      const conflict = plan.conflicts.length > 0;
+      const label = (v) =>
+        typeof v === "boolean"
+          ? v
+            ? "прокси"
+            : "напрямую"
+          : v === "light"
+            ? "светлая"
+            : "тёмная";
+      const { response } = await dialog.showMessageBox(win, {
+        type: "question",
+        message: conflict
+          ? "Различия без общей версии. Какие значения оставить?"
+          : plan.head.rev
+            ? "Синхронизировать настройки?"
+            : "Записать тумблеры и тему в новую папку синхронизации?",
+        detail:
+          differences
+            .map(
+              (k) =>
+                (k === "theme" ? "Тема" : k) +
+                " · " +
+                (plan.conflicts.includes(k)
+                  ? "здесь " +
+                    label(plan.local[k]) +
+                    ", в папке " +
+                    label(plan.remote[k])
+                  : "применится " + label(plan.values[k])),
+            )
+            .join("\n") ||
+          "Серверы, пользовательские домены и подписки не передаются.",
+        buttons: conflict
+          ? ["Отмена", "С этого устройства", "Из папки"]
+          : ["Отмена", "Подтвердить"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (response !== 1 && !(conflict && response === 2)) return {};
+      const changed = differences.some(
+        (k) =>
+          (plan.conflicts.includes(k) && response === 2) ||
+          plan.values[k] !== plan.local[k],
+      );
+      const next = await sync.apply(
+        dir,
+        a.password,
+        plan,
+        s,
+        response === 2 ? "remote" : "local",
+      );
+      if (changed) backupState();
+      save(next);
+      state = next;
+      return {
+        msg: "Настройки синхронизированы · версия " + next.syncBase.rev,
+      };
+    }
+    case "moduleURL": {
+      s.modules ??= [];
+      if (s.modules.length >= 100) throw Error();
+      const mod = await rules.fromURL(a.url);
+      mod.name += " · " + (s.modules.length + 1);
+      s.modules.push(mod);
+      msg =
+        "Загружено правил " +
+        mod.list.length +
+        " · пропущено " +
+        mod.skipped +
+        ". Модуль выключен.";
+      break;
+    }
     case "moduleAdd": {
       const mod = rules.moduleFrom(
         a.input,
@@ -258,10 +365,25 @@ async function run(action, a = {}) {
         data = JSON.parse(
           safeStorage.decryptString(fs.readFileSync(backupPath())),
         );
+      portable.validate(data);
+      const prior = fs.existsSync(backupPath())
+        ? fs.readFileSync(backupPath())
+        : null;
       backupState();
       data.record = false;
       data.onOpen = false;
-      save(data);
+      try {
+        save(data);
+      } catch (error) {
+        if (prior) {
+          fs.writeFileSync(backupPath() + ".tmp", prior, {
+            mode: 0o600,
+            flush: true,
+          });
+          fs.renameSync(backupPath() + ".tmp", backupPath());
+        }
+        throw error;
+      }
       state = data;
       history = [];
       return { msg: "Профили и правила восстановлены. Подключение выключено." };
@@ -588,6 +710,12 @@ app.whenReady().then(async () => {
         state: view(),
         error:
           {
+            moduleURL:
+              "Проверьте HTTPS-адрес. Переходы запрещены, нужны поддерживаемые правила.",
+            scenario: "Проверьте команды и названия сервисов. До 64 строк.",
+            sync: "Синхронизация не завершена. Проверьте пароль, права и целостность версий в папке.",
+            rollback:
+              "Не удалось проверить сохранённую версию. Текущие профили не заменены.",
             backup:
               "Файл не создан. Выберите новое имя и пароль от 12 символов.",
             restore:

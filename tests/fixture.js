@@ -30,6 +30,17 @@ require("node:fs").writeFileSync(
 );
 dialog.showSaveDialog = async () => ({ filePath: copy });
 dialog.showOpenDialog = async (_, opts) => ({
-  filePaths: [opts.filters ? copy : mod],
+  filePaths: [
+    opts.properties.includes("openDirectory")
+      ? app.getPath("userData")
+      : opts.filters
+        ? copy
+        : mod,
+  ],
 });
+const nativeDialog = dialog.showMessageBox.bind(dialog);
+dialog.showMessageBox = (win, opts) =>
+  opts?.buttons?.[0] === "Отмена"
+    ? Promise.resolve({ response: 1 })
+    : nativeDialog(win, opts);
 require("../main");

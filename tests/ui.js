@@ -62,11 +62,27 @@ async function check() {
         if (action === "restore") page.once("dialog", (d) => d.accept());
         await click(action);
         await page.locator("#pass1").fill("synthetic test phrase");
-        if (action === "backup")
+        if (action !== "restore")
           await page.locator("#pass2").fill("synthetic test phrase");
         await click("portable:" + action);
         await page.waitForSelector("body:not(.busy) [data-a=backup]");
       };
+      await archive("sync");
+      assert.ok(fs.existsSync(path.join(dir, "NightRay-settings-000001.nrs")));
+      await click("p1");
+      await click("p10");
+      await click("scenario");
+      await page.screenshot({ path: "build/scenario.png" });
+      await click("scenarioRun");
+      await page.waitForSelector("body:not(.busy) .service");
+      assert.equal(await toggle.isChecked(), true);
+      await click("p2");
+      page.once("dialog", (d) => d.accept());
+      await click("rollback");
+      await page.waitForSelector("body:not(.busy) [data-a=backup]");
+      await click("p1");
+      assert.equal(await toggle.isChecked(), false);
+      await click("p2");
       await archive("backup");
       assert.ok(fs.existsSync(path.join(dir, "test.nray")));
       await click("p1");
@@ -74,6 +90,12 @@ async function check() {
       await click("moduleAdd");
       const mod = page.locator('[data-s^="moduleSwitch:"]');
       await mod.waitFor();
+      await page.locator('[data-a^="moduleView:"]').click();
+      assert.match(
+        await page.locator("dialog textarea").inputValue(),
+        /example.org,REJECT/,
+      );
+      await click("close");
       await mod.click();
       await page.waitForSelector(
         'body:not(.busy) [data-s^="moduleSwitch:"]:not(:checked)',
@@ -91,6 +113,16 @@ async function check() {
       await click("p10");
       await mod.waitFor();
       assert.equal(await mod.isChecked(), false);
+      await click("p3");
+      const snapshot = path.join(dir, "previous.bin"),
+        live = path.join(dir, "profiles.bin");
+      const before = fs.readFileSync(live);
+      fs.writeFileSync(snapshot, "{}");
+      await click("p2");
+      page.once("dialog", (d) => d.accept());
+      await click("rollback");
+      await page.getByText(/Не удалось проверить сохранённую версию/).waitFor();
+      assert.deepEqual(fs.readFileSync(live), before);
       await click("p3");
       await page.setViewportSize({ width: 500, height: 670 });
       await page.screenshot({ path: "build/settings.png" });

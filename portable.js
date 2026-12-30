@@ -124,7 +124,7 @@ function validate(data) {
         : 17890,
   };
 }
-async function open(bytes, password) {
+async function open(bytes, password, decode = validate) {
   check(
     bytes.length >= 55 &&
       bytes.length <= 16 * 1024 * 1024 + 54 &&
@@ -139,7 +139,7 @@ async function open(bytes, password) {
     );
     cipher.setAAD(header);
     cipher.setAuthTag(bytes.subarray(-16));
-    return validate(
+    return decode(
       JSON.parse(
         Buffer.concat([
           cipher.update(bytes.subarray(38, -16)),
