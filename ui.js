@@ -135,9 +135,13 @@ function home() {
   const node = current();
   const bar =
     sw(
-      state.active ? esc(node?.name) : "Не подключено",
+      state.active
+        ? esc(node?.name)
+        : state.recovering
+          ? "Повторное подключение"
+          : "Не подключено",
       "connect",
-      state.active,
+      state.active || state.recovering,
       state.active
         ? state.tun
           ? "Системный туннель · TUN"
@@ -151,14 +155,19 @@ function home() {
   const tools = `<span class="grow">Группа прокси</span>${btn("paste", icon(11), "Вставить")}${btn("refresh", icon(7), "Обновить подписки")}${btn("sort", icon(9), "Сортировать")}`;
   return (
     section(
-      bar,
+      bar +
+        ((state.active || state.notice) && !state.system && !state.tun && node
+          ? action("Переподключить локальный прокси", "reconnect")
+          : ""),
       "",
-      state.tun
-        ? "TUN активен. Выключение остановит туннель и локальное подключение."
-        : state.system
-          ? "Системный прокси активен."
-          : "Для приложений с прокси HTTP или SOCKS5 на 127.0.0.1:" +
-            state.port,
+      state.notice
+        ? esc(state.notice)
+        : state.tun
+          ? "TUN активен. Выключение остановит туннель и локальное подключение."
+          : state.system
+            ? "Системный прокси активен."
+            : "Для приложений с прокси HTTP или SOCKS5 на 127.0.0.1:" +
+              state.port,
     ) +
     section(
       state.groups
@@ -296,7 +305,7 @@ function data() {
           ? action("Вернуться к предыдущей версии", "rollback")
           : ""),
       "Полная резервная копия",
-      "Для переноса всех профилей сохраните файл и откройте его на другом устройстве. В копии есть подписки, серверы и правила. Пароль не сохраняется.",
+      "Для переноса всех профилей сохраните файл и откройте его на другом устройстве. В копии есть серверы и правила. Адреса подписок добавляются по выбору. Пароль не сохраняется.",
     ) +
     section(
       sw("Запоминать подключения", "record", state.record) +
@@ -370,7 +379,13 @@ function render() {
     data,
     () =>
       section(
-        sw("Системный прокси", "system", state.system) +
+        sw(
+          "Перезапуск локального прокси",
+          "reconnectLocal",
+          state.reconnectLocal,
+          "После возврата IPv4 или сбоя ядра. До трёх повторов при сбое. Без TUN и системного прокси.",
+        ) +
+          sw("Системный прокси", "system", state.system) +
           sw(
             "Системный туннель (TUN)",
             "tun",
@@ -453,7 +468,7 @@ function render() {
     () =>
       '<img class="brand" src="logo.png" alt="NightRay">' +
       section(
-        row("NightRay", "0.4.0") +
+        row("NightRay", "0.5.0") +
           row("Mihomo", "1.19.36") +
           row("Лицензия", "GPL-3.0"),
         "",
@@ -475,6 +490,9 @@ function render() {
                   m.list.length + " правил",
                 ) +
                 (i ? btn("moduleUp:" + m.id, "↑", "Выше") : "") +
+                (i + 1 < state.modules.length
+                  ? btn("moduleDown:" + m.id, "↓", "Ниже")
+                  : "") +
                 btn("moduleView:" + m.id, "Список") +
                 btn("moduleRemove:" + m.id, "Удалить") +
                 "</div>",
@@ -546,6 +564,10 @@ async function call(a, args) {
   }
 }
 async function go(n) {
+  if (n !== 2) {
+    records = [];
+    stats = null;
+  }
   if (n === 2) {
     const result = await call("stats");
     stats = result.stats;
@@ -631,7 +653,16 @@ async function handle(value, on) {
     return render();
   else if (a === "connect" && !current()) return go(4);
   else if (
-    ["mode", "port", "theme", "ipv6", "other", "record", "onOpen"].includes(a)
+    [
+      "mode",
+      "port",
+      "theme",
+      "ipv6",
+      "other",
+      "record",
+      "onOpen",
+      "reconnectLocal",
+    ].includes(a)
   ) {
     await call("option", {
       key: a,
@@ -715,6 +746,14 @@ async function handle(value, on) {
       "</h3>" +
       field("Пароль", "pass1", "От 12 символов", "", "password") +
       (a !== "restore" ? field("Повторите", "pass2", "", "", "password") : "") +
+      (a === "backup"
+        ? sw(
+            "Включить адреса подписок",
+            "backupLinks",
+            false,
+            "Могут содержать ключи доступа",
+          )
+        : "") +
       action(a === "sync" ? "Выбрать папку" : "Выбрать файл", "portable:" + a) +
       action("Отмена", "close");
     $("dialog").showModal();
@@ -731,8 +770,9 @@ async function handle(value, on) {
       );
       return;
     }
+    const links = $('[data-s="backupLinks"]')?.checked === true;
     $("dialog").close();
-    const r = await call(id, { password });
+    const r = await call(id, { password, links });
     records = [];
     stats = null;
     if (!r.error) return go(2);
@@ -838,7 +878,7 @@ document.onclick = (e) => {
   if (b) handle(b.dataset.a).catch(() => msg("Проверьте введённые данные"));
 };
 document.onchange = (e) => {
-  if (e.target.dataset.s && page !== 4)
+  if (e.target.dataset.s && !e.target.closest("dialog") && page !== 4)
     handle(e.target.dataset.s, e.target.checked);
 };
 call("view").then(async () => {
@@ -849,11 +889,23 @@ call("view").then(async () => {
   }
 });
 setInterval(async () => {
-  if (!loading && state?.active && [0, 2, 3].includes(page)) {
-    const hadTunnel = state.tun;
+  if (
+    !loading &&
+    (state?.active || state?.recovering || state?.system || state?.tun) &&
+    [0, 2, 3].includes(page)
+  ) {
+    const hadTunnel = state.tun,
+      hadNotice = state.notice,
+      wasActive = state.active;
     const r = await call(page === 2 ? "stats" : "view");
     stats = r.stats;
     records = r.history || [];
-    if (page === 2 || !state.active || hadTunnel !== state.tun) render();
+    if (
+      page === 2 ||
+      state.active !== wasActive ||
+      state.notice !== hadNotice ||
+      hadTunnel !== state.tun
+    )
+      render();
   }
 }, 4000);

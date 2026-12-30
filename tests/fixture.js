@@ -43,4 +43,10 @@ dialog.showMessageBox = (win, opts) =>
   opts?.buttons?.[0] === "Отмена"
     ? Promise.resolve({ response: 1 })
     : nativeDialog(win, opts);
+const { Engine } = require("../engine");
+const original = Engine.prototype.start;
+Engine.prototype.start = async function (...args) {
+  await original.apply(this, args);
+  globalThis.fixtureCore = this;
+};
 require("../main");

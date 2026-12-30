@@ -1,5 +1,11 @@
 const { domainToASCII } = require("node:url");
 function parseRules(text) {
+  if (
+    typeof text !== "string" ||
+    Buffer.byteLength(text) > 4194304 ||
+    /[\x00\ufffd]/.test(text)
+  )
+    throw Error();
   const list = [];
   let skipped = 0,
     section = "",
@@ -12,9 +18,21 @@ function parseRules(text) {
       continue;
     }
     if (section && section !== "[rule]") continue;
+    if (line.length > 1024 || line.split(",").length > 4) {
+      skipped++;
+      continue;
+    }
     const [kind, key, action, flag] = line
       .split(",")
       .map((x) => x.trim().toUpperCase());
+    if (
+      (flag &&
+        (!["IP-CIDR", "IP-CIDR6"].includes(kind) || flag !== "NO-RESOLVE")) ||
+      (kind === "FINAL" && action)
+    ) {
+      skipped++;
+      continue;
+    }
     if (kind === "FINAL" && ["PROXY", "DIRECT"].includes(key)) {
       other = key === "PROXY";
       continue;
@@ -79,7 +97,7 @@ function moduleFrom(text, name = "Модуль") {
   const parsed = parseRules(text);
   return {
     id: require("node:crypto").randomUUID(),
-    name: title || name,
+    name: title?.replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, "") || name,
     enabled: true,
     list: parsed.list,
   };

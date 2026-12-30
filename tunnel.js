@@ -31,7 +31,7 @@ async function egress() {
       !servers.length
     )
       throw Error("No physical route");
-    return { name, servers };
+    return { name, servers, ip };
   } finally {
     socket.close();
   }
@@ -82,7 +82,7 @@ class Tunnel {
   get active() {
     return !!this.socket;
   }
-  async start(port, resolver) {
+  async start(port, resolver, ipv6 = true) {
     if (!net.isIPv4(resolver)) throw Error();
     if (
       this.active ||
@@ -116,6 +116,7 @@ class Tunnel {
         sock.setTimeout(4000, () => sock.destroy());
         sock.on("error", () => sock.destroy());
         let beat,
+          last = Date.now(),
           stopped = false,
           bytes = 0;
         sock.on("data", (b) => {
@@ -133,14 +134,25 @@ class Tunnel {
         lines.on("line", (text) => {
           if (!this.socket && !done && text === token) {
             this.socket = sock;
-            sock.setTimeout(0);
+            sock.setTimeout(12000);
             this.closing = new Promise((r) => {
               this.closed = r;
             });
-            sock.write("start " + resolver + "\n");
-            beat = setInterval(() => sock.write("ping\n"), 2000);
-          } else if (this.socket === sock && text === "ready") finish();
-          else if (this.socket === sock && text === "stopped") stopped = true;
+            sock.write((ipv6 ? "start " : "start4 ") + resolver + "\n");
+            beat = setInterval(
+              () =>
+                Date.now() - last > 12000
+                  ? sock.destroy()
+                  : sock.write("ping\n"),
+              2000,
+            );
+          } else if (this.socket === sock && text === "pong") {
+            bytes = 0;
+            last = Date.now();
+          } else if (this.socket === sock && text === "ready") {
+            last = Date.now();
+            finish();
+          } else if (this.socket === sock && text === "stopped") stopped = true;
           else sock.destroy();
         });
       });

@@ -24,6 +24,29 @@ const uri = decodeURIComponent;
 function check(ok) {
   if (!ok) throw Error("Invalid profile");
 }
+function safeOptions(value, depth = 0) {
+  check(depth <= 8);
+  if (typeof value === "string") {
+    check(value.length <= 32768 && !/[\x00-\x1f\x7f]/.test(value));
+    return;
+  }
+  if (
+    value == null ||
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value))
+  )
+    return;
+  check(typeof value === "object" && Object.keys(value).length <= 256);
+  for (const [key, item] of Object.entries(value)) {
+    check(
+      !/^(?:__proto__|prototype|constructor|client-key|client-fingerprint-path|client-certificate|ca|ca-cert|ca-str|certificate|certificate-path|private-key-path|path-to-key|interface-name|dialer-proxy|skip-cert-verify|insecure|script|command|exec|file|plugin-path)$/i.test(
+        key,
+      ),
+    );
+    check(key.length <= 128 && !/[\x00-\x1f\x7f]/.test(key));
+    safeOptions(item, depth + 1);
+  }
+}
 function clean(p) {
   check(
     p &&
@@ -31,7 +54,11 @@ function clean(p) {
       allowed.includes(p.type) &&
       typeof p.server === "string" &&
       p.server &&
-      !/[\s/@]/.test(p.server) &&
+      p.server.length <= 253 &&
+      (require("node:net").isIP(p.server) ||
+        (/^[\p{L}\p{N}_.-]+$/u.test(p.server) &&
+          !p.server.includes("..") &&
+          !p.server.startsWith("."))) &&
       Number.isInteger(+p.port) &&
       p.port > 0 &&
       p.port <= 65535,
@@ -48,6 +75,14 @@ function clean(p) {
   const out = Object.fromEntries(
     Object.entries(p).filter(([k]) => keys.includes(k)),
   );
+  safeOptions(out);
+  for (const [k, v] of Object.entries(out)) {
+    if (v && typeof v === "object")
+      check(
+        k.endsWith("-opts") ||
+          ["alpn", "ws", "mux", "reserved", "dns"].includes(k),
+      );
+  }
   if (["vless", "vmess"].includes(p.type))
     check(typeof p.uuid === "string" && p.uuid.length > 0);
   if (["ss", "ssr", "trojan", "hysteria2", "anytls"].includes(p.type))
@@ -260,9 +295,18 @@ function line(raw) {
   return clean(p);
 }
 function parse(text) {
-  check(text.length < 4 * 1024 * 1024);
+  check(
+    typeof text === "string" &&
+      Buffer.byteLength(text) < 4194304 &&
+      !text.includes("\0"),
+  );
   text = text.trim();
   if (/^[\w+/=\s-]+$/.test(text)) text = decode(text).trim();
+  check(
+    !text.includes("\0") &&
+      !text.includes("\ufffd") &&
+      text.split(/\r?\n/).length <= 25000,
+  );
   let rows,
     convert = line;
   if (/^\[Interface\]/im.test(text)) {
@@ -287,7 +331,12 @@ function parse(text) {
     ];
     convert = clean;
   } else if (/^\s*proxies\s*:/m.test(text) || /^[{[]/.test(text)) {
-    const data = YAML.parse(text, { maxAliasCount: 0, logLevel: "silent" });
+    const doc = YAML.parseDocument(text, {
+      logLevel: "silent",
+      uniqueKeys: true,
+    });
+    check(!doc.errors.length && !doc.warnings.length);
+    const data = doc.toJS({ maxAliasCount: 0 });
     rows = data.proxies || [data];
     convert = clean;
   } else
@@ -313,6 +362,14 @@ function parse(text) {
 }
 async function update(source, request = fetch) {
   const { agent, filter, limit } = source;
+  check(
+    !agent ||
+      (typeof agent === "string" &&
+        agent.length <= 512 &&
+        !/[\x00-\x1f\x7f]/.test(agent)),
+  );
+  check(!limit || (Number.isInteger(+limit) && +limit >= 0 && +limit <= 5000));
+  check(!filter || (typeof filter === "string" && filter.length <= 512));
   let url = source.url.trim();
   if (url.startsWith("sub://")) url = decode(url.slice(6).split(/[?#]/)[0]);
   const origin = new URL(url);
@@ -376,7 +433,7 @@ async function update(source, request = fetch) {
     );
   if (+limit > 0) data.nodes = data.nodes.slice(0, +limit);
   check(data.nodes.length);
-  return {
+  const result = {
     ...source,
     url,
     id: source.id || randomUUID(),
@@ -385,6 +442,13 @@ async function update(source, request = fetch) {
     etag: r.headers.get("etag") || undefined,
     updated: Date.now(),
   };
+  if (
+    source.nodes?.length &&
+    data.skipped &&
+    data.nodes.length < source.nodes.length
+  )
+    throw Error("Partial refresh");
+  return result;
 }
 module.exports = { parse, update, clean };
 

@@ -50,7 +50,11 @@ function backupState() {
   fs.renameSync(backupPath() + ".tmp", backupPath());
 }
 
+const { Health } = require("./health");
+const health = new Health();
 async function shutdown() {
+  health.reset();
+  history = [];
   try {
     await tunnel.stop();
   } finally {
@@ -76,7 +80,7 @@ async function switchTunnel(s) {
   core.egress = route;
   try {
     await core.start(s);
-    await tunnel.start(s.port, route.servers[0]);
+    await tunnel.start(s.port, route.servers[0], s.ipv6 !== false);
     if (!core.child || !tunnel.active) throw Error();
     return {};
   } catch (error) {
@@ -103,6 +107,9 @@ let state = {
 const group = (s) => s.groups.find((g) => g.id === s.group);
 const view = () => ({
   ...state,
+  syncBase: undefined,
+  notice: health.notice,
+  recovering: health.retryAt > 0,
   canRestore: fs.existsSync(backupPath()),
   services: { ...services, ...state.custom },
   system: system.active,
@@ -127,7 +134,7 @@ function save(s) {
   if (!safeStorage.isEncryptionAvailable()) throw Error();
   fs.writeFileSync(
     file + ".tmp",
-    safeStorage.encryptString(JSON.stringify(s)),
+    safeStorage.encryptString(JSON.stringify({ ...s, record: false })),
     { mode: 0o600 },
   );
   fs.renameSync(file + ".tmp", file);
@@ -162,12 +169,32 @@ async function run(action, a = {}) {
     g = s.groups.find((x) => x.id === a.id),
     p = g?.nodes[a.i];
   let msg = "";
+  if (
+    health.retryAt &&
+    ![
+      "view",
+      "connect",
+      "reconnect",
+      "stats",
+      "option",
+      "clearHistory",
+    ].includes(action)
+  )
+    return { error: "Отмените повторное подключение на главной." };
+  if (
+    core.egress &&
+    !tunnel.active &&
+    !["view", "stats", "connect"].includes(action)
+  )
+    return { error: "Связь с TUN потеряна. Дождитесь отключения." };
   switch (action) {
     case "view":
       return {};
     case "tun":
+      health.reset();
       return switchTunnel(s);
     case "system":
+      health.reset();
       if (tunnel.active) return { error: "Сначала отключите TUN." };
       if (system.active) system.restore();
       else {
@@ -181,10 +208,27 @@ async function run(action, a = {}) {
         }
       }
       return {};
+    case "reconnect": {
+      if (system.active || tunnel.active || core.egress)
+        return { error: "Сначала отключите системный режим." };
+      health.reset();
+      await core.stop();
+      await core.start(s);
+      return {};
+    }
     case "connect":
-      if (core.child || system.active || tunnel.active) {
+      if (
+        health.retryAt ||
+        core.egress ||
+        core.child ||
+        system.active ||
+        tunnel.active
+      ) {
         await shutdown();
-      } else await core.start(s);
+      } else {
+        health.reset();
+        await core.start(s);
+      }
       return {};
     case "test":
       if (!p && !group(s)) return { error: "Сначала добавьте сервер" };
@@ -310,11 +354,15 @@ async function run(action, a = {}) {
     }
     case "moduleSwitch":
     case "moduleRemove":
+    case "moduleDown":
     case "moduleUp": {
       const i = s.modules.findIndex((m) => m.id === a.id);
       if (i < 0) throw Error();
       if (action === "moduleRemove") s.modules.splice(i, 1);
-      else if (action === "moduleUp") {
+      else if (action === "moduleDown") {
+        if (i + 1 < s.modules.length)
+          [s.modules[i], s.modules[i + 1]] = [s.modules[i + 1], s.modules[i]];
+      } else if (action === "moduleUp") {
         if (i > 0)
           [s.modules[i], s.modules[i - 1]] = [s.modules[i - 1], s.modules[i]];
       } else s.modules[i].enabled = !s.modules[i].enabled;
@@ -337,11 +385,27 @@ async function run(action, a = {}) {
       return {};
     }
     case "backup": {
+      const links = a.links === true;
+      const { response } = await dialog.showMessageBox(win, {
+        type: "warning",
+        message: "Сохранить зашифрованные профили?",
+        detail:
+          "Копия содержит пароли и ключи серверов. " +
+          (links
+            ? "Включены секретные адреса подписок."
+            : "Адреса подписок исключены.") +
+          " Заголовки провайдера не переносятся.",
+        buttons: ["Отмена", "Сохранить"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (response !== 1) return {};
+      const payload = portable.forExport(s, links);
       const { filePath } = await dialog.showSaveDialog(win, {
         defaultPath: "NightRay-" + Date.now() + ".nray",
       });
       if (filePath)
-        fs.writeFileSync(filePath, await portable.seal(s, a.password), {
+        fs.writeFileSync(filePath, await portable.seal(payload, a.password), {
           flag: "wx",
           mode: 0o600,
         });
@@ -349,6 +413,8 @@ async function run(action, a = {}) {
     }
     case "restore":
     case "rollback": {
+      if (health.retryAt)
+        return { error: "Сначала отмените перезапуск на главной." };
       if (core.child || tunnel.active || system.active)
         return { error: "Перед восстановлением отключите NightRay." };
       let data;
@@ -463,9 +529,12 @@ async function run(action, a = {}) {
           "theme",
           "record",
           "onOpen",
+          "reconnectLocal",
         ].includes(a.key)
       )
         throw Error();
+      if (a.key === "ipv6" && tunnel.active)
+        return { error: "Перед изменением IPv6 отключите TUN." };
       if (a.key === "port" && (system.active || tunnel.active))
         return { error: "Сначала отключите системный прокси." };
       if (
@@ -474,6 +543,7 @@ async function run(action, a = {}) {
       )
         throw Error();
       if (a.key === "record" && !a.value) history = [];
+      if (a.key === "reconnectLocal" && !a.value) health.reset();
       s[a.key] = a.value;
       break;
     case "switch":
@@ -548,7 +618,16 @@ async function run(action, a = {}) {
       return {};
     }
     case "add": {
-      const data = a.url ? await update(a) : parse(a.input);
+      const data = a.url
+        ? await update({
+            url: a.url,
+            agent: a.agent,
+            filter: a.filter,
+            limit: a.limit,
+            udp: a.udp,
+            tfo: a.tfo,
+          })
+        : parse(a.input);
       const obj = {
         ...data,
         id: randomUUID(),
@@ -623,6 +702,23 @@ async function run(action, a = {}) {
 app.whenReady().then(async () => {
   const dir = app.getPath("userData");
   file = path.join(dir, "profiles.bin");
+  const base = app.isPackaged
+    ? process.resourcesPath
+    : path.join(__dirname, "build");
+  tunnel = new Tunnel(base);
+  system = new SystemProxy(dir, base);
+  system.codec = safeStorage;
+  if (system.active) {
+    try {
+      system.restore();
+    } catch {
+      system.failed = true;
+      dialog.showErrorBox(
+        "NightRay",
+        "Не удалось вернуть прежний прокси. Проверьте сетевые настройки ОС.",
+      );
+    }
+  }
   try {
     if (fs.existsSync(file))
       state = JSON.parse(safeStorage.decryptString(fs.readFileSync(file)));
@@ -634,26 +730,17 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
-  const base = app.isPackaged
-    ? process.resourcesPath
-    : path.join(__dirname, "build");
-  tunnel = new Tunnel(base);
-  system = new SystemProxy(dir, base);
-  system.codec = safeStorage;
-  if (system.active) {
-    try {
-      system.restore();
-    } catch {
-      dialog.showErrorBox(
-        "NightRay",
-        "Не удалось вернуть прежний прокси. Проверьте сетевые настройки ОС.",
-      );
-    }
-  }
   core = new Engine(
     path.join(base, process.platform === "win32" ? "mihomo.exe" : "mihomo"),
     dir,
   );
+  state.record = false;
+  core.onCrash = () => {
+    history = [];
+    if (quitting) return;
+    health.crash(state.reconnectLocal && !core.egress && !system.active);
+    if (core.egress) tunnel.stop().catch(() => {});
+  };
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
@@ -661,25 +748,65 @@ app.whenReady().then(async () => {
       { role: "windowMenu" },
     ]),
   );
-  setInterval(() => {
-    if (!quitting && !busy && core.egress && (!core.child || !tunnel.active)) {
-      busy = true;
-      shutdown()
-        .catch(() => {})
-        .finally(() => {
-          busy = false;
-        });
-      dialog.showErrorBox(
-        "NightRay",
-        "Связь с TUN потеряна. Проверьте сетевое подключение.",
-      );
-    }
-    if (!busy && !core.child && system.active && !system.failed) {
-      try {
-        system.restore();
-      } catch {
-        system.failed = true;
+  setInterval(async () => {
+    history = history.filter((x) => Date.now() - x.seen < 900000);
+    if (quitting || busy) return;
+    busy = true;
+    try {
+      if (
+        core.egress &&
+        (!core.child || !tunnel.active || health.lost(core.egress))
+      ) {
+        try {
+          await shutdown();
+        } finally {
+          health.notice =
+            "TUN остановлен. Проверьте сеть и подключитесь заново.";
+        }
+      } else if (
+        core.child &&
+        !system.active &&
+        !core.egress &&
+        state.reconnectLocal &&
+        health.returned()
+      ) {
+        await core.stop();
+        try {
+          await core.start(state);
+          health.notice = "Сеть снова доступна. Локальный прокси перезапущен.";
+        } catch {
+          health.crash(true);
+        }
+      } else if (!core.child && system.active && !system.failed) {
+        try {
+          system.restore();
+          health.notice = "Прокси остановлен. Настройки ОС восстановлены.";
+        } catch {
+          system.failed = true;
+          health.notice =
+            "Не удалось вернуть настройки ОС. Проверьте системный прокси.";
+          dialog.showErrorBox("NightRay", health.notice);
+        }
+      } else if (
+        !core.child &&
+        !system.active &&
+        !core.egress &&
+        health.retryAt &&
+        Date.now() >= health.retryAt
+      ) {
+        health.retryAt = 0;
+        try {
+          await core.start(state);
+          health.notice = "Локальный прокси перезапущен.";
+        } catch {
+          health.crash(state.reconnectLocal);
+        }
       }
+    } catch {
+      health.notice =
+        "Отключение не подтверждено. Проверьте сетевые настройки ОС.";
+    } finally {
+      busy = false;
     }
   }, 1500);
   win = new BrowserWindow({
@@ -700,7 +827,7 @@ app.whenReady().then(async () => {
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
   ipcMain.handle("request", async (e, action, args) => {
-    if (e.senderFrame !== win.webContents.mainFrame || busy)
+    if (quitting || e.senderFrame !== win.webContents.mainFrame || busy)
       return { error: "Дождитесь завершения операции" };
     busy = true;
     try {
@@ -738,7 +865,7 @@ app.whenReady().then(async () => {
 });
 let quitting = false;
 app.on("before-quit", (event) => {
-  if (tunnel?.active || tunnel?.pending) {
+  if (core && (tunnel?.active || tunnel?.pending || core.child) && !quitting) {
     event.preventDefault();
     if (!quitting) {
       quitting = true;
@@ -746,7 +873,7 @@ app.on("before-quit", (event) => {
         .catch(() =>
           dialog.showErrorBox(
             "NightRay",
-            "Отключение TUN не подтверждено. Проверьте сеть.",
+            "Отключение не подтверждено. Проверьте сеть и системный прокси.",
           ),
         )
         .finally(() => app.quit());

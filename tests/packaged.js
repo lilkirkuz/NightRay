@@ -78,6 +78,11 @@ async function run() {
     await click("close");
     await click("p3");
     assert.equal(await page.locator('[data-s="tun"]').isChecked(), false);
+    for (const key of ["system", "onOpen", "reconnectLocal"])
+      assert.equal(
+        await page.locator('[data-s="' + key + '"]').isChecked(),
+        false,
+      );
     await click("p9");
     assert.equal(
       await page.locator("article .row").first().textContent(),

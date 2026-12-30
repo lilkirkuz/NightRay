@@ -102,8 +102,9 @@ async function main() {
       ],
     });
     for (const crash of [false, true]) {
-      await t.start(crash ? local : socks.address().port, "192.0.2.1");
+      await t.start(crash ? local : socks.address().port, "192.0.2.1", crash);
       assert.notDeepEqual(snapshot(), before);
+      if (!crash) await sleep(2600);
       const body = await new Promise((resolve, reject) =>
         http
           .get(

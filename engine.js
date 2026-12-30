@@ -35,6 +35,7 @@ function decide(state) {
           .map((r) => r.join(","))
       : [];
   return [
+    ...(state.ipv6 === false ? ["IP-CIDR6,::/0,REJECT,no-resolve"] : []),
     ...(state.mode === "rules"
       ? list.map(([domain, on]) => "DOMAIN-SUFFIX," + domain + "," + policy(on))
       : []),
@@ -77,6 +78,8 @@ function config(s) {
     mode: "rule",
     ipv6: s.ipv6,
     "tcp-concurrent": true,
+    profile: { "store-selected": false, "store-fake-ip": false },
+    "find-process-mode": "off",
     proxies: [
       { ...p, name: "NightRay", udp: g.udp ?? p.udp, tfo: g.tfo ?? p.tfo },
     ],
@@ -101,6 +104,7 @@ class Engine {
   async api(path, method = "GET", body) {
     const r = await fetch(this.url + path, {
       method,
+      redirect: "error",
       body,
       headers: {
         Authorization: "Bearer " + this.secret,
@@ -181,7 +185,11 @@ class Engine {
     });
     const clear = () => {
       adapter?.kill();
-      if (this.child === child) this.child = null;
+      if (this.child === child) {
+        this.child = null;
+        if (this.ready === child && this.stopping !== child) this.onCrash?.();
+        if (this.ready === child) this.ready = null;
+      }
     };
     child.on("error", clear);
     child.on("exit", clear);
@@ -193,7 +201,8 @@ class Engine {
         secret: this.secret,
       }),
     );
-    for (let i = 0; i < 60 && this.child; i++) {
+    const deadline = Date.now() + 7000;
+    while (this.child === child && Date.now() < deadline) {
       await sleep(80);
       try {
         if ((await this.api("/configs"))["mixed-port"] === s.port) {
@@ -202,8 +211,11 @@ class Engine {
               sock.destroy();
               resolve();
             });
+            sock.setTimeout(1000, () => sock.destroy(Error("Timeout")));
             sock.on("error", reject);
           });
+          if (this.child !== child) throw Error();
+          this.ready = child;
           this.since = Date.now();
           return;
         }
@@ -215,6 +227,7 @@ class Engine {
   async stop() {
     const child = this.child;
     if (!child) return;
+    this.stopping = child;
     await new Promise((resolve) => {
       child.once("exit", resolve);
       child.kill();
@@ -223,7 +236,9 @@ class Engine {
         resolve();
       }, 1200).unref();
     });
-    this.child = null;
+    if (this.child === child) this.child = null;
+    this.stopping = null;
+    this.ready = null;
   }
 }
 module.exports = { services, decide, lookup, config, Engine, free };

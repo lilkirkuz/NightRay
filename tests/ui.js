@@ -41,6 +41,34 @@ async function check() {
       await page.screenshot({ path: "build/home.png" });
       await page.locator('[data-s="connect"]').click();
       await page.getByText(/Локальный прокси ·/).waitFor();
+      await click("p3");
+      const retry = page.locator('[data-s="reconnectLocal"]');
+      assert.equal(await retry.isChecked(), false);
+      await retry.click();
+      await page.waitForSelector(
+        'body:not(.busy) [data-s="reconnectLocal"]:checked',
+      );
+      await click("p0");
+      const pid = await app.evaluate(() => {
+        const c = globalThis.fixtureCore.child;
+        c.kill();
+        return c.pid;
+      });
+      await page
+        .getByText(/Локальный прокси перезапущен/)
+        .waitFor({ timeout: 15000 });
+      assert.notEqual(
+        await app.evaluate(() => globalThis.fixtureCore.child.pid),
+        pid,
+      );
+      await click("reconnect");
+      await page.waitForSelector('body:not(.busy) [data-s="connect"]:checked');
+      await click("p3");
+      await retry.click();
+      await page.waitForSelector(
+        'body:not(.busy) [data-s="reconnectLocal"]:not(:checked)',
+      );
+      await click("p0");
       await click("p2");
       await page.getByText("Получено").waitFor();
       await click("p0");
@@ -61,6 +89,11 @@ async function check() {
       const archive = async (action) => {
         if (action === "restore") page.once("dialog", (d) => d.accept());
         await click(action);
+        if (action === "backup")
+          assert.equal(
+            await page.locator('[data-s="backupLinks"]').isChecked(),
+            false,
+          );
         await page.locator("#pass1").fill("synthetic test phrase");
         if (action !== "restore")
           await page.locator("#pass2").fill("synthetic test phrase");

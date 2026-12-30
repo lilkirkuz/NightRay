@@ -20,7 +20,12 @@ import (
 	"github.com/metacubex/mihomo/listener"
 )
 
-func policy(port int, dns netip.Addr) []byte {
+func policy(port int, dns netip.Addr, ipv6 bool) []byte {
+	reject := ""
+	// Keep IPv6 routes captured even when the user has disabled IPv6 resolution.
+	if !ipv6 {
+		reject = "  - IP-CIDR6,::/0,REJECT,no-resolve\n"
+	}
 	return []byte(fmt.Sprintf(`
 mode: rule
 allow-lan: false
@@ -40,7 +45,7 @@ tun:
   route-exclude-address: ["127.0.0.0/8","::1/128"]
 dns:
   enable: true
-  ipv6: true
+  ipv6: %t
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
   nameserver: ["%s"]
@@ -53,8 +58,8 @@ sniffer:
 proxies:
   - {name: Local, type: socks5, server: 127.0.0.1, port: %d, udp: true, interface-name: ""}
 rules:
-  - MATCH,Local
-`, dns.String(), port))
+%s  - MATCH,Local
+`, ipv6, dns.String(), port, reject))
 }
 
 func validPort(s string) int {
@@ -72,6 +77,10 @@ func monitor(conn net.Conn, in *bufio.Reader) {
 		if err != nil || line != "ping\n" {
 			return
 		}
+		conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+		if _, err := fmt.Fprintln(conn, "pong"); err != nil {
+			return
+		}
 	}
 }
 
@@ -83,7 +92,7 @@ func run() error {
 	defer os.Remove(tmp)
 	C.SetHomeDir(tmp)
 	if len(os.Args) == 2 && os.Args[1] == "--check" {
-		cfg, err := executor.ParseWithBytes(policy(17890, netip.MustParseAddr("192.0.2.1")))
+		cfg, err := executor.ParseWithBytes(policy(17890, netip.MustParseAddr("192.0.2.1"), true))
 		if err != nil {
 			return err
 		}
@@ -105,12 +114,13 @@ func run() error {
 	in := bufio.NewReader(io.LimitReader(conn, 1<<24))
 	fmt.Fprintln(conn, os.Args[3])
 	line, err := in.ReadString('\n')
-	resolver, parseErr := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(line, "start "), "\n"))
-	if err != nil || !strings.HasPrefix(line, "start ") || parseErr != nil || !resolver.Is4() || !resolver.IsGlobalUnicast() {
+	ipv6 := !strings.HasPrefix(line, "start4 ")
+	resolver, parseErr := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(line, "start "), "start4 "), "\n"))
+	if err != nil || (ipv6 && !strings.HasPrefix(line, "start ")) || parseErr != nil || !resolver.Is4() || !resolver.IsGlobalUnicast() {
 		return fmt.Errorf("no handshake")
 	}
 	conn.SetDeadline(time.Time{})
-	cfg, err := executor.ParseWithBytes(policy(validPort(os.Args[2]), resolver))
+	cfg, err := executor.ParseWithBytes(policy(validPort(os.Args[2]), resolver, ipv6))
 	if err != nil {
 		return err
 	}

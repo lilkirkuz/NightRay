@@ -151,4 +151,20 @@ async function open(bytes, password, decode = validate) {
     secret.fill(0);
   }
 }
-module.exports = { seal, open, validate };
+// Do not include local history, sync metadata, automatic actions or provider headers.
+function forExport(state, links = false) {
+  const data = validate(state);
+  const selected = data.groups.findIndex((g) => g.id === data.group);
+  data.groups.forEach((g, i) => {
+    g.id = "group-" + i;
+    delete g.agent;
+    if (!links) {
+      delete g.url;
+      delete g.filter;
+      delete g.limit;
+    }
+  });
+  data.group = data.groups[selected]?.id;
+  return data;
+}
+module.exports = { seal, open, validate, forExport };

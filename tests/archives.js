@@ -11,7 +11,20 @@ const sums = fs
   .readFileSync(path.join(root, "SHA256SUMS.txt"), "utf8")
   .trim()
   .split(/\r?\n/);
-assert.equal(sums.length, 3);
+assert.equal(sums.length, 6);
+for (const name of [
+  "NightRay-darwin-arm64.pkg",
+  "NightRay-darwin-x64.pkg",
+  "NightRay-win32-x64.msi",
+]) {
+  const bytes = fs.readFileSync(path.join(root, name));
+  assert.ok(sums.includes(sha(bytes) + "  " + name));
+  assert.equal(
+    bytes.subarray(0, 4).toString("hex"),
+    name.endsWith(".pkg") ? "78617221" : "d0cf11e0",
+  );
+  console.log(name, "SHA256 + format OK");
+}
 for (const target of ["darwin-arm64", "darwin-x64", "win32-x64"]) {
   const name = "NightRay-" + target + ".zip";
   const bytes = fs.readFileSync(path.join(root, name));
@@ -59,6 +72,7 @@ for (const target of ["darwin-arm64", "darwin-x64", "win32-x64"]) {
     "preferences.js",
     "scenario.js",
     "engine.js",
+    "health.js",
     "logo.png",
     "style.css",
     "portable.js",

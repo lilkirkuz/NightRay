@@ -68,6 +68,7 @@ class SystemProxy {
     return fs.existsSync(this.file);
   }
   enable(port) {
+    this.failed = false;
     if (this.active) throw Error();
     const { service, values } = this.io({});
     if (
@@ -95,7 +96,7 @@ class SystemProxy {
     fs.writeFileSync(
       this.file,
       this.codec.encryptString(JSON.stringify({ service, values, set })),
-      { flag: "wx", mode: 0o600 },
+      { flag: "wx", mode: 0o600, flush: true },
     );
     try {
       this.io({ service, expected: values, set });
@@ -123,6 +124,7 @@ class SystemProxy {
       if (!equal(this.io({ service }).values, values)) throw Error();
     }
     fs.unlinkSync(this.file);
+    this.failed = false;
   }
 }
 module.exports = { SystemProxy };
