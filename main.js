@@ -134,8 +134,10 @@ let state = {
   file,
   busy = false;
 const group = (s) => s.groups.find((g) => g.id === s.group);
+let revision = 0;
 const view = () => ({
   ...state,
+  revision,
   syncBase: undefined,
   notice: health.notice,
   recovering: health.retryAt > 0,
@@ -156,6 +158,7 @@ const view = () => ({
     failed: g.failed,
     quota: g.quota,
     updated: g.updated,
+    issues: g.issues,
     skipped: g.skipped,
     nodes: g.nodes.map((p) => ({
       name: p.name,
@@ -264,6 +267,27 @@ async function run(action, a = {}) {
         await core.start(s);
       }
       return {};
+    case "pathTest": {
+      if (a.revision !== revision)
+        return { error: "Список изменился. Откройте сервер заново." };
+      if (!p || core.child || system.active || tunnel.active || tunnel.pending)
+        return { error: "Выберите узел и отключите NightRay перед проверкой." };
+      const controller = new AbortController();
+      const task = require("./path-test").testPath(
+        core.bin,
+        g,
+        a.i,
+        s.ipv6,
+        a,
+        controller.signal,
+      );
+      pendingTest = { controller, task };
+      try {
+        return await task;
+      } finally {
+        pendingTest = null;
+      }
+    }
     case "test":
       if (!p && !group(s)) return { error: "Сначала добавьте сервер" };
       return { msg: await probe(p || group(s).nodes[s.index]) };
@@ -356,6 +380,7 @@ async function run(action, a = {}) {
       if (changed) backupState();
       save(next);
       state = next;
+      revision++;
       return {
         msg: "Настройки синхронизированы · версия " + next.syncBase.rev,
       };
@@ -494,6 +519,7 @@ async function run(action, a = {}) {
         throw error;
       }
       state = data;
+      revision++;
       history = [];
       return { msg: "Профили и правила восстановлены. Подключение выключено." };
     }
@@ -774,6 +800,7 @@ async function run(action, a = {}) {
     }
     save(s);
     state = s;
+    revision++;
   } catch (e) {
     if (restart) {
       await core.stop();
@@ -918,7 +945,10 @@ app.whenReady().then(async () => {
     try {
       return { ...(await run(action, args)), state: view() };
     } catch (error) {
-      if (error instanceof subscription.ProviderError)
+      if (
+        error instanceof subscription.ProviderError ||
+        error instanceof require("./xhttp").Unsupported
+      )
         return { state: view(), error: error.message };
       return {
         state: view(),
@@ -972,8 +1002,21 @@ app.whenReady().then(async () => {
   }, 60000);
   await win.loadFile(path.join(__dirname, "index.html"));
 });
-let quitting = false;
+let quitting = false,
+  pendingTest;
 app.on("before-quit", (event) => {
+  if (pendingTest) {
+    event.preventDefault();
+    if (!quitting) {
+      quitting = true;
+      pendingTest.controller.abort();
+      pendingTest.task.then(
+        () => app.quit(),
+        () => app.quit(),
+      );
+    }
+    return;
+  }
   if (core && (tunnel?.active || tunnel?.pending || core.child) && !quitting) {
     event.preventDefault();
     if (!quitting) {

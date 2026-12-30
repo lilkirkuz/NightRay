@@ -104,9 +104,16 @@ test("core validates each synthetic profile without dialing", () => {
 });
 test("Clash ignores global settings and rejects file references", () => {
   const n = parse(
-    "mixed-port: 1\nproxies:\n  - {name: Demo, server: example.org, port: 443, type: http, dialer-proxy: Other}",
+    "mixed-port: 1\nproxies:\n  - {name: Demo, server: example.org, port: 443, type: http}",
   ).nodes[0];
   assert.equal(n["dialer-proxy"], undefined);
+  assert.throws(
+    () =>
+      parse(
+        "proxies: [{server: example.org, port: 443, type: http, dialer-proxy: Other}]",
+      ),
+    /dialer-proxy/,
+  );
   assert.throws(() =>
     parse(
       "proxies: [{type: ssh, server: example.org, port: 22, private-key: local}]",

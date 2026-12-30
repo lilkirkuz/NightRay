@@ -1,6 +1,13 @@
 const YAML = require("yaml");
 const { randomUUID } = require("node:crypto");
 const transports = require("./transports");
+const { only, Unsupported } = require("./xhttp");
+function parameters(params, keys) {
+  if (new Set(params.keys()).size !== params.size) throw new Unsupported();
+  const values = Object.fromEntries(params);
+  only(values, keys.split(" "));
+  return values;
+}
 const aliases = {
   socks: "socks5",
   socks5h: "socks5",
@@ -65,13 +72,49 @@ function clean(p) {
   );
   // Never pass process settings, local file references or routing overrides from a subscription.
   if (p.network === "xhttp") {
-    if (!["vless", "vmess", "trojan"].includes(p.type) || p.flow) throw Error();
+    if (!["vless", "vmess", "trojan"].includes(p.type) || p.flow)
+      throw new Unsupported("flow");
+    only(
+      p,
+      (
+        "name type server port udp tfo network xhttp-opts tls sni servername client-fingerprint alpn reality-opts " +
+        {
+          vmess: "uuid cipher alterId",
+          vless: "uuid encryption",
+          trojan: "password",
+        }[p.type]
+      ).split(" "),
+    );
+    if (p.sni && p.servername && p.sni !== p.servername)
+      throw new Unsupported("sni");
+    if ("tls" in p && typeof p.tls !== "boolean") throw new Unsupported("tls");
+    if (p["reality-opts"]) {
+      only(p["reality-opts"], ["public-key", "short-id"]);
+      if (!p["reality-opts"]["public-key"] || p.alpn)
+        throw new Unsupported("reality-opts");
+    }
+    if (
+      !p.tls &&
+      !p["reality-opts"] &&
+      p.type !== "trojan" &&
+      (p.alpn || p["client-fingerprint"])
+    )
+      throw new Unsupported("tls");
     p["xhttp-opts"] = require("./xhttp").settings(p["xhttp-opts"] || {});
   } else if (transports.external(p)) transports.validate(p);
   const keys =
     "type server port xhttp-opts endpoint congestion pin username password uuid alterId cipher tls sni servername client-fingerprint reality-opts alpn network grpc-opts ws-opts h2-opts http-opts flow packet-encoding udp tfo obfs obfs-param protocol protocol-param auth-str auth up down obfs-password token congestion-controller ip ipv6 private-key public-key pre-shared-key mtu reserved dns version psk obfs-opts plugin plugin-opts ws mux fingerprint udp-over-tcp encryption".split(
       " ",
     );
+  only(p, [...keys, "name"]);
+  if (p.network !== "xhttp" && "xhttp-opts" in p)
+    throw new Unsupported("xhttp-opts");
+  if (
+    ["vless", "vmess", "trojan"].includes(p.type) &&
+    p.network &&
+    !["xhttp", "tcp", "ws", "grpc", "h2", "http"].includes(p.network)
+  )
+    throw new Unsupported("network");
   const out = Object.fromEntries(
     Object.entries(p).filter(([k]) => keys.includes(k)),
   );
@@ -108,12 +151,22 @@ function clean(p) {
 }
 function line(raw) {
   const scheme = raw.split(":")[0].toLowerCase();
-  if (scheme === "brook" || scheme === "juicity")
+  if (scheme === "brook" || scheme === "juicity") {
+    const link = new URL(raw);
+    parameters(
+      link.searchParams,
+      "name remarks " +
+        (scheme === "brook"
+          ? link.hostname + " password"
+          : "sni pinned_certchain_sha256 congestion_control allow_insecure"),
+    );
     return clean(transports.parseLink(raw));
+  }
   const body = raw.slice(scheme.length + 3).split(/[?#]/)[0];
   if (scheme === "ssr") {
     const [base, params] = decode(body).split("/?"),
       q = new URLSearchParams(params);
+    parameters(q, "remarks obfsparam protoparam");
     const [, server, port, protocol, cipher, obfs, pass] = base.match(
       /^(.+):(\d+):([^:]+):([^:]+):([^:]+):(.+)$/,
     );
@@ -135,20 +188,32 @@ function line(raw) {
     if (!value.trim().startsWith("{")) {
       const [, cipher, id, server] = value.match(/^([^:]+):([^@]+)@(.+)$/);
       const q = new URLSearchParams(raw.split("?")[1]?.split("#")[0]);
+      parameters(q, "tls obfs obfsParam host path sni remarks peer type");
       q.set("cipher", cipher);
-      q.set("host", q.get("obfsParam") || q.get("host") || "");
+      if (q.get("obfsParam")) q.set("host", q.get("obfsParam"));
       if (q.get("obfs") === "websocket") q.set("type", "ws");
+      q.delete("obfsParam");
+      if (q.get("obfs") === "websocket") q.delete("obfs");
       return line("vmess://" + id + "@" + server + "?" + q);
     }
     const v = JSON.parse(value);
+    only(
+      v,
+      "v ps id add port net mode tls host path sni aid scy type fp alpn".split(
+        " ",
+      ),
+    );
+    if (v.type && v.type !== "none") throw new Unsupported("type");
+    if (raw.includes("?")) throw new Unsupported();
     const query = new URLSearchParams({
       type: v.net || "tcp",
-      mode: v.mode || "auto",
+      ...(v.mode ? { mode: v.mode } : {}),
+      fp: v.fp || "",
+      alpn: v.alpn || "",
       security: v.tls || "",
-      host: v.host || "",
-      path: v.path || "",
+      ...(v.host ? { host: v.host } : {}),
+      ...(v.path ? { path: v.path } : {}),
       sni: v.sni || v.host || "",
-      serviceName: v.path || "",
       aid: v.aid || 0,
       cipher: v.scy || "auto",
     });
@@ -180,6 +245,50 @@ function line(raw) {
   const u = new URL("node" + raw.slice(scheme.length)),
     q = Object.fromEntries(u.searchParams),
     type = aliases[scheme] || scheme;
+  const fields = {
+    ss: "plugin",
+    wireguard: "address ip publickey publicKey peer presharedkey",
+    snell: "version",
+    hysteria: "auth upmbps downmbps obfs",
+    hysteria2: "obfs obfs-password",
+    vmess: "security tls cipher aid",
+    vless: "security tls flow encryption",
+    trojan: "security",
+    http: "tls",
+    socks5: "tls",
+    ssh: "tls",
+    naive: "tls",
+    "gost-relay": "tls",
+  };
+  const stream = ["vless", "vmess", "trojan"].includes(type);
+  const transport = q.type || q.obfs || "tcp";
+  const xhttp = ["xhttp", "splithttp"].includes(transport);
+  parameters(
+    u.searchParams,
+    "remarks " +
+      (fields[type] || "") +
+      (type === "wireguard" ? "" : " sni peer fp alpn") +
+      (stream
+        ? " type obfs " +
+          (xhttp
+            ? "host path mode extra"
+            : transport === "grpc"
+              ? "serviceName path"
+              : ["ws", "h2", "http"].includes(transport)
+                ? "host path"
+                : "")
+        : "") +
+      (["vmess", "vless"].includes(type) ? " pbk sid" : ""),
+  );
+  if (u.pathname && u.pathname !== "/") throw new Unsupported("path");
+  if (
+    (q.security && !["tls", "none", "reality"].includes(q.security)) ||
+    (type === "trojan" && q.security && q.security !== "tls") ||
+    (q.sid && !q.pbk)
+  )
+    throw new Unsupported("security");
+  if (q.tls && !["0", "1"].includes(q.tls)) throw new Unsupported("tls");
+  if (q.type && q.obfs) throw new Unsupported("obfs");
   const user = uri(u.username),
     password = uri(u.password);
   const p = {
@@ -268,6 +377,9 @@ function line(raw) {
     if (net === "splithttp") net = "xhttp";
     if (net === "xhttp") {
       const extra = q.extra ? JSON.parse(q.extra) : {};
+      if (!extra || typeof extra !== "object" || Array.isArray(extra))
+        throw new Unsupported("extra");
+      only(extra, ["headers", "xmux", "xPaddingBytes", "noGRPCHeader"]);
       p["xhttp-opts"] = {
         ...extra,
         path: q.path || "/",
@@ -275,7 +387,8 @@ function line(raw) {
         mode: q.mode || "auto",
       };
     }
-    check(["xhttp", "tcp", "ws", "grpc", "h2", "http", "none"].includes(net));
+    if (!["xhttp", "tcp", "ws", "grpc", "h2", "http", "none"].includes(net))
+      throw new Unsupported("network");
     if (net !== "none") p.network = net;
     if (net === "ws")
       p["ws-opts"] = {
@@ -317,6 +430,8 @@ function parse(text) {
         m[2].trim(),
       ]),
     );
+    only(v, "address privatekey publickey presharedkey endpoint".split(" "));
+    if (v.address.includes(",")) throw new Unsupported();
     const u = new URL("wg://" + v.endpoint);
     rows = [
       {
@@ -346,19 +461,28 @@ function parse(text) {
       .filter((s) => s && !s.startsWith("#"));
   check(Array.isArray(rows) && rows.length <= 5000);
   const nodes = [],
-    skipped = [];
+    skipped = [],
+    issues = [];
   for (const row of rows) {
     try {
       nodes.push(convert(row));
-    } catch {
+    } catch (error) {
+      if (
+        error instanceof Unsupported &&
+        issues.length < 4 &&
+        !issues.includes(error.message)
+      )
+        issues.push(error.message);
       skipped.push(
         String(row?.type || row).match(/^[a-z0-9+-]{1,18}(?=:\/\/|$)/i)?.[0] ||
           "?",
       );
     }
   }
+  if (!nodes.length && issues.length)
+    throw Object.assign(new Unsupported(), { message: issues.join(" · ") });
   check(nodes.length);
-  return { nodes, skipped: skipped.length };
+  return { nodes, skipped: skipped.length, issues };
 }
 const subscription = require("./subscription");
 async function update(source, request = fetch, identify) {
@@ -374,7 +498,7 @@ async function update(source, request = fetch, identify) {
   const origin = subscription.address(source.url);
   const url = origin.href;
   const signal = AbortSignal.timeout(15000);
-  const headers = { "User-Agent": (!source.hwid && agent) || "NightRay/0.6.0" };
+  const headers = { "User-Agent": (!source.hwid && agent) || "NightRay/0.7.0" };
   if (source.hwid === true) {
     try {
       const value = identify(origin.origin);
@@ -482,8 +606,13 @@ async function update(source, request = fetch, identify) {
     source.nodes?.length &&
     data.skipped &&
     data.nodes.length < source.nodes.length
-  )
+  ) {
+    if (data.issues.length)
+      throw Object.assign(new Unsupported(), {
+        message: data.issues.join(" · "),
+      });
     throw Error("Partial refresh");
+  }
   return result;
 }
 module.exports = { parse, update, clean };
@@ -532,6 +661,7 @@ async function refreshGroups(
         Object.assign(old, fresh, { failed: false, reason: undefined });
         done++;
       } catch (error) {
+        if (error instanceof Unsupported) old.issues = [error.message];
         old.reason =
           error instanceof subscription.ProviderError ? error.code : undefined;
         old.failed = true;

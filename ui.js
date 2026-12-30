@@ -151,7 +151,8 @@ function home() {
         : "",
     ) +
     link("Маршрутизация", "p5", modes[state.mode]) +
-    row("Тест подключения", '<span class="blue">TCP</span>', "test");
+    link("Проверить через узел", "pathCurrent", "URL") +
+    row("Проверить порт", '<span class="blue">TCP</span>', "test");
   const tools = `<span class="grow">Группа прокси</span>${btn("paste", icon(11), "Вставить")}${btn("refresh", icon(7), "Обновить подписки")}${btn("sort", icon(9), "Сортировать")}`;
   return (
     section(
@@ -176,7 +177,7 @@ function home() {
           const entries = g.nodes.map((p, i) => ({ ...p, i }));
           if (order) entries.sort((a, b) => a.name.localeCompare(b.name));
           return (
-            `<div class="row">${btn("fold:" + g.id, `<i>${hide ? "›" : "⌄"}</i><span>${esc(g.name)}<small>${g.hwid ? "HWID · " : g.deviceLimit ? "Лимит устройств · " : ""}${g.hidden ? "Скрыто · " : ""}${g.interval ? g.interval + " ч · " : ""}${g.problem ? esc(g.problem) + " · " : g.failed ? "Обновление не удалось · " : ""}${g.nodes.length} серверов${quotaLabel(g.quota)}${g.updated ? " · " + new Date(g.updated).toLocaleString() : ""}${g.skipped ? " · пропущено " + g.skipped : ""}</small></span>`, "", "grow")}${g.subscription ? btn("subInfo:" + g.id, "•••", "Параметры подписки") + btn("refresh:" + g.id, icon(7), "Обновить") : ""}${btn("remove:" + g.id, "Удалить")}</div>` +
+            `<div class="row">${btn("fold:" + g.id, `<i>${hide ? "›" : "⌄"}</i><span>${esc(g.name)}<small>${g.hwid ? "HWID · " : g.deviceLimit ? "Лимит устройств · " : ""}${g.hidden ? "Скрыто · " : ""}${g.interval ? g.interval + " ч · " : ""}${g.problem ? esc(g.problem) + " · " : g.failed ? "Обновление не удалось · " : ""}${g.nodes.length} серверов${quotaLabel(g.quota)}${g.updated ? " · " + new Date(g.updated).toLocaleString() : ""}${g.skipped ? " · пропущено " + g.skipped : ""}${g.issues?.length ? " · " + esc(g.issues.join(" · ")) : ""}</small></span>`, "", "grow")}${g.subscription ? btn("subInfo:" + g.id, "•••", "Параметры подписки") + btn("refresh:" + g.id, icon(7), "Обновить") : ""}${btn("remove:" + g.id, "Удалить")}</div>` +
             (hide
               ? ""
               : entries
@@ -274,7 +275,7 @@ function form() {
   const input = subscription
     ? field("URL", "url", "https://…", draft.url, "password") +
       subscriptionFields(draft) +
-      field("User Agent", "agent", "NightRay/0.6.0", draft.agent) +
+      field("User Agent", "agent", "NightRay/0.7.0", draft.agent) +
       sw("UDP-переадресация", "udp", draft.udp ?? true) +
       sw("Быстрое открытие TCP", "tfo", draft.tfo)
     : `<div class="row"><textarea autocomplete="off" spellcheck="false" id="input" placeholder="${schemes[types.indexOf(kind)] ? schemes[types.indexOf(kind)] + "://…" : "Ссылки, Base64, Clash YAML или WireGuard"}">${esc(draft.input)}</textarea></div>`;
@@ -474,7 +475,8 @@ function render() {
         row("Название", esc(p?.name)) +
           row("Тип", esc(p?.type)) +
           row("Транспорт", esc(p?.transport || "—")) +
-          action("Тест TCP", "probe") +
+          action("Проверить через узел", "pathSelected") +
+          action("Проверить порт TCP", "probe") +
           action("Редактировать", "edit") +
           action("Дублировать", "duplicate") +
           action("Показать QR-код", "showQR") +
@@ -510,7 +512,7 @@ function render() {
     () =>
       '<img class="brand" src="logo.png" alt="NightRay">' +
       section(
-        row("NightRay", "0.6.0") +
+        row("NightRay", "0.7.0") +
           row("Mihomo", "1.19.36") +
           row("Лицензия", "GPL-3.0"),
         "",
@@ -636,6 +638,41 @@ async function handle(value, on) {
   if (a === "type") {
     kind = types[id];
     return go(4);
+  }
+  if (a === "pathCurrent" || a === "pathSelected") {
+    const ref =
+      a === "pathCurrent" ? { id: state.group, i: state.index } : selected;
+    const node = state.groups.find((g) => g.id === ref.id)?.nodes[ref.i];
+    if (!node) return msg("Сначала выберите сервер");
+    if (state.active) return msg("Перед проверкой отключите NightRay");
+    $("dialog").innerHTML =
+      "<h3>Проверить через узел</h3><p>" +
+      esc(node.name) +
+      " · " +
+      esc(node.type.toUpperCase()) +
+      "</p>" +
+      field("URL", "probeUrl", "https://example.org/") +
+      field("Таймаут, с", "probeTime", "1–15", "5", "number") +
+      '<label class="row">Ожидаемый код<select id="probeCode"><option value="2xx">Любой 2xx</option><option>200</option><option>204</option></select></label>' +
+      '<p>Один HEAD через этот сервер без переходов. Укажите свой HTTPS-адрес без параметров. Адрес не сохраняется.</p><p id="probeResult" role="status"></p>' +
+      action("Запустить", "pathRun:" + ref.id + ":" + ref.i) +
+      action("Закрыть", "close");
+    $("#probeResult").dataset.revision = state.revision;
+    $("dialog").showModal();
+    return;
+  }
+  if (a === "pathRun") {
+    const output = $("#probeResult");
+    output.textContent = "Проверяем…";
+    const r = await call("pathTest", {
+      ...args,
+      revision: +output.dataset.revision,
+      url: $("#probeUrl").value.trim(),
+      timeout: $("#probeTime").value,
+      expected: $("#probeCode").value,
+    });
+    output.textContent = r.error || r.msg;
+    return;
   }
   if (a === "info") {
     selected = args;
@@ -897,10 +934,12 @@ async function handle(value, on) {
     $("dialog").showModal();
     return;
   } else if (a === "applyEdit") {
-    if (
-      (await call("edit", { ...selected, input: $("#editNode").value })).error
-    ) {
-      alert("Проверьте параметры одного сервера.");
+    const result = await call("edit", {
+      ...selected,
+      input: $("#editNode").value,
+    });
+    if (result.error) {
+      alert(result.error);
       return;
     }
     $("dialog").close();

@@ -70,7 +70,13 @@ for (const bind of [false, true])
             id +
             "@" +
             address +
-            "?type=xhttp&path=%2Fnr&mode=packet-up&security=none";
+            "?type=xhttp&path=%2Fnr&mode=packet-up&security=none&extra=" +
+            encodeURIComponent(
+              JSON.stringify({
+                headers: { "X-Test": "synthetic" },
+                xmux: { maxConnections: 2, hMaxRequestTimes: "20-40" },
+              }),
+            );
         } else if (kind === "brook") {
           server = spawn(
             "build/brook_darwin_arm64",

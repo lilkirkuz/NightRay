@@ -73,6 +73,7 @@ for (const target of ["darwin-arm64", "darwin-x64", "win32-x64"]) {
     "scenario.js",
     "engine.js",
     "health.js",
+    "path-test.js",
     "subscription.js",
     "logo.png",
     "style.css",
