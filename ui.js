@@ -172,11 +172,11 @@ function home() {
     section(
       state.groups
         .map((g) => {
-          const hide = fold.has(g.id);
+          const hide = g.hidden || fold.has(g.id);
           const entries = g.nodes.map((p, i) => ({ ...p, i }));
           if (order) entries.sort((a, b) => a.name.localeCompare(b.name));
           return (
-            `<div class="row">${btn("fold:" + g.id, `<i>${hide ? "›" : "⌄"}</i><span>${esc(g.name)}<small>${g.failed ? "Обновление не удалось · " : ""}${g.nodes.length} серверов${quotaLabel(g.quota)}${g.updated ? " · " + new Date(g.updated).toLocaleString() : ""}${g.skipped ? " · пропущено " + g.skipped : ""}</small></span>`, "", "grow")}${g.subscription ? btn("refresh:" + g.id, icon(7), "Обновить") : ""}${btn("remove:" + g.id, "Удалить")}</div>` +
+            `<div class="row">${btn("fold:" + g.id, `<i>${hide ? "›" : "⌄"}</i><span>${esc(g.name)}<small>${g.hwid ? "HWID · " : g.deviceLimit ? "Лимит устройств · " : ""}${g.hidden ? "Скрыто · " : ""}${g.interval ? g.interval + " ч · " : ""}${g.problem ? esc(g.problem) + " · " : g.failed ? "Обновление не удалось · " : ""}${g.nodes.length} серверов${quotaLabel(g.quota)}${g.updated ? " · " + new Date(g.updated).toLocaleString() : ""}${g.skipped ? " · пропущено " + g.skipped : ""}</small></span>`, "", "grow")}${g.subscription ? btn("subInfo:" + g.id, "•••", "Параметры подписки") + btn("refresh:" + g.id, icon(7), "Обновить") : ""}${btn("remove:" + g.id, "Удалить")}</div>` +
             (hide
               ? ""
               : entries
@@ -223,6 +223,35 @@ function rules() {
     )
   );
 }
+function subscriptionFields(d) {
+  return (
+    sw(
+      "HWID устройства",
+      "hwid",
+      d.hwid,
+      "Случайный ID для этого провайдера. Только с подтверждением. Используется User Agent NightRay.",
+    ) +
+    field("Фильтр", "filter", "Часть названия", d.filter) +
+    field("Исключить", "exclude", "Часть названия", d.exclude) +
+    field("Максимум", "limit", "0 — скрыть, пусто — все", d.limit, "number") +
+    row(
+      "Обновление",
+      '<select id="interval" aria-label="Интервал обновления">' +
+        Array.from(
+          { length: 25 },
+          (_, i) =>
+            '<option value="' +
+            i +
+            '" ' +
+            (i === Number(d.interval || 0) ? "selected" : "") +
+            ">" +
+            (i ? i + " ч" : "Без расписания") +
+            "</option>",
+        ).join("") +
+        "</select>",
+    )
+  );
+}
 function form() {
   const subscription = kind === "Subscribe";
   const manual = [
@@ -244,9 +273,8 @@ function form() {
   ].includes(kind);
   const input = subscription
     ? field("URL", "url", "https://…", draft.url, "password") +
-      field("User Agent", "agent", "NightRay/0.3 Clash.Meta", draft.agent) +
-      field("Фильтр", "filter", "Часть названия", draft.filter) +
-      field("Максимальный", "limit", "Без ограничения", draft.limit, "number") +
+      subscriptionFields(draft) +
+      field("User Agent", "agent", "NightRay/0.6.0", draft.agent) +
       sw("UDP-переадресация", "udp", draft.udp ?? true) +
       sw("Быстрое открытие TCP", "tfo", draft.tfo)
     : `<div class="row"><textarea autocomplete="off" spellcheck="false" id="input" placeholder="${schemes[types.indexOf(kind)] ? schemes[types.indexOf(kind)] + "://…" : "Ссылки, Base64, Clash YAML или WireGuard"}">${esc(draft.input)}</textarea></div>`;
@@ -257,7 +285,7 @@ function form() {
         field("Примечания", "name", "Название группы", draft.name),
       "",
       subscription
-        ? "Используйте прямой HTTPS URL подписки или YAML-файла Clash. Проверка сертификата обязательна."
+        ? "Используйте прямой HTTPS URL подписки или YAML-файла Clash. По расписанию обновляется только при запущенном приложении и отключённом подключении."
         : "Вставьте готовую ссылку или список.",
     ) +
     (manual
@@ -407,8 +435,22 @@ function render() {
           "Обновлять подписки при запуске",
           "onOpen",
           state.onOpen,
-          "Отправляет запросы только добавленным провайдерам",
-        ),
+          "Подписки с HWID пропускаются. Для них доступно отдельное расписание.",
+        ) +
+          state.groups
+            .filter((g) => g.subscription)
+            .map((g) =>
+              link(
+                esc(g.name),
+                "subInfo:" + g.id,
+                (g.hwid
+                  ? "HWID · "
+                  : g.deviceLimit
+                    ? "Лимит устройств · "
+                    : "") + (g.interval ? g.interval + " ч" : "Без расписания"),
+              ),
+            )
+            .join(""),
         "Подписки",
       ) +
       section(
@@ -468,7 +510,7 @@ function render() {
     () =>
       '<img class="brand" src="logo.png" alt="NightRay">' +
       section(
-        row("NightRay", "0.5.0") +
+        row("NightRay", "0.6.0") +
           row("Mihomo", "1.19.36") +
           row("Лицензия", "GPL-3.0"),
         "",
@@ -542,9 +584,9 @@ document.oninput = (e) => {
     filterList();
   }
 };
-function collect() {
+function collect(scope = "article") {
   return Object.fromEntries(
-    [...document.querySelectorAll("article input,textarea")].map((el) => [
+    [...$(scope).querySelectorAll("input,textarea,select")].map((el) => [
       el.id || el.dataset.s,
       el.type === "checkbox" ? el.checked : el.value.trim(),
     ]),
@@ -580,6 +622,7 @@ async function go(n) {
   }
   page = n;
   render();
+  if (n === 4 && $("#agent")) $("#agent").disabled = !!draft.hwid;
   $("article").scrollTop = 0;
 }
 async function handle(value, on) {
@@ -597,6 +640,38 @@ async function handle(value, on) {
   if (a === "info") {
     selected = args;
     return go(6);
+  }
+  if (a === "subInfo") {
+    const { settings } = await call(a, args);
+    if (!settings) return;
+    const pos = state.groups.findIndex((g) => g.id === id);
+    $("dialog").innerHTML =
+      "<h3>Параметры подписки</h3>" +
+      subscriptionFields(settings) +
+      "<p>Фильтры применяются при следующем обновлении. Расписание действует только пока NightRay открыт и отключён.</p>" +
+      (pos > 0 ? action("Переместить выше", "groupMove:" + id + ":0") : "") +
+      (pos + 1 < state.groups.length
+        ? action("Переместить ниже", "groupMove:" + id + ":1")
+        : "") +
+      action("Сохранить", "subOptions:" + id) +
+      action("Отмена", "close");
+    $("dialog").showModal();
+    return;
+  }
+  if (a === "subOptions" || a === "groupMove") {
+    const data =
+      a === "subOptions"
+        ? collect("dialog")
+        : { direction: i === "0" ? -1 : 1 };
+    const r = await call(a, { ...data, id });
+    if (r.cancelled) return;
+    if (r.error) {
+      alert(r.error);
+      return;
+    }
+    $("dialog").close();
+    render();
+    return;
   }
   if (a === "sort") order = !order;
   else if (a === "fold") {
@@ -632,7 +707,7 @@ async function handle(value, on) {
       "add",
       kind === "Subscribe" ? draft : { input: draft.input, name: draft.name },
     );
-    if (r.error) return;
+    if (r.error || r.cancelled) return;
     draft = {};
     return go(0);
   } else if (
@@ -878,13 +953,15 @@ document.onclick = (e) => {
   if (b) handle(b.dataset.a).catch(() => msg("Проверьте введённые данные"));
 };
 document.onchange = (e) => {
+  if (e.target.dataset.s === "hwid" && page === 4 && $("#agent"))
+    $("#agent").disabled = e.target.checked;
   if (e.target.dataset.s && !e.target.closest("dialog") && page !== 4)
     handle(e.target.dataset.s, e.target.checked);
 };
 call("view").then(async () => {
   render();
-  if (state.onOpen && state.groups.some((g) => g.subscription)) {
-    await call("refresh");
+  if (state?.onOpen && state.groups.some((g) => g.subscription)) {
+    await call("refresh", { kind: "open" });
     render();
   }
 });
@@ -909,3 +986,8 @@ setInterval(async () => {
       render();
   }
 }, 4000);
+
+window.onSubscriptionUpdate(() => {
+  if (!loading && [0, 3].includes(page) && !$("dialog").open)
+    call("view").then(render);
+});

@@ -39,6 +39,13 @@ async function check() {
       await page.getByText("Test server").waitFor();
       await page.waitForSelector("output:empty", { state: "attached" });
       await page.screenshot({ path: "build/home.png" });
+      await click("p3");
+      await page
+        .locator("#port")
+        .fill(String(await require("../engine").free()));
+      await click("port");
+      await page.waitForSelector("body:not(.busy) #port");
+      await click("p0");
       await page.locator('[data-s="connect"]').click();
       await page.getByText(/Локальный прокси ·/).waitFor();
       await click("p3");

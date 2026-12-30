@@ -27,6 +27,35 @@ const { Tunnel, egress } = require("./tunnel");
 let system, tunnel;
 let history = [];
 const portable = require("./portable");
+const subscription = require("./subscription");
+let identify;
+async function consent(raw, settings, old = {}) {
+  const host = subscription.address(raw).host;
+  if (
+    (settings.hwid && !old.hwid) ||
+    (settings.interval &&
+      (settings.interval !== old.interval || settings.hwid !== old.hwid))
+  ) {
+    const r = await dialog.showMessageBox(win, {
+      type: "question",
+      message: "Разрешить запросы подписки к " + host + "?",
+      detail:
+        (settings.hwid
+          ? "При добавлении и обновлениях отправляется случайный HWID этой установки. У одного провайдера он общий для разрешённых подписок. Это может занять место в лимите устройств. "
+          : "Без HWID. ") +
+        (settings.interval
+          ? "Пока приложение запущено, обновлять каждые " +
+            settings.interval +
+            " ч."
+          : "Только вручную при включённом HWID."),
+      buttons: ["Отмена", "Разрешить"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    return r.response === 1;
+  }
+  return true;
+}
 const rules = require("./rules");
 function labelFor(host) {
   if (typeof host !== "string") return "—";
@@ -119,6 +148,11 @@ const view = () => ({
     id: g.id,
     name: g.name,
     subscription: !!g.url,
+    hwid: g.hwid === true,
+    deviceLimit: g.deviceLimit === true,
+    interval: g.interval || 0,
+    hidden: !!g.hidden,
+    problem: subscription.reasons[g.reason],
     failed: g.failed,
     quota: g.quota,
     updated: g.updated,
@@ -438,6 +472,15 @@ async function run(action, a = {}) {
       backupState();
       data.record = false;
       data.onOpen = false;
+      for (const row of data.groups) {
+        if (row.hwid || row.interval) {
+          delete row.etag;
+          delete row.reason;
+        }
+        delete row.hwid;
+        delete row.interval;
+        delete row.scheduled;
+      }
       try {
         save(data);
       } catch (error) {
@@ -617,16 +660,53 @@ async function run(action, a = {}) {
         );
       return {};
     }
+    case "subInfo": {
+      if (!g?.url) throw Error();
+      return {
+        settings: {
+          filter: g.filter || "",
+          exclude: g.exclude || "",
+          limit: g.hidden ? "0" : +g.limit > 0 ? g.limit : "",
+          interval: g.interval || 0,
+          hwid: g.hwid === true,
+        },
+      };
+    }
+    case "subOptions": {
+      if (!g?.url) throw Error();
+      const settings = subscription.options(a);
+      if (!(await consent(g.url, settings, g))) return { cancelled: true };
+      Object.assign(g, settings, {
+        etag: undefined,
+        reason: undefined,
+        scheduled: Date.now(),
+      });
+      msg = "Сохранено. Фильтры применятся при обновлении.";
+      break;
+    }
+    case "groupMove": {
+      if (!g || ![-1, 1].includes(a.direction)) throw Error();
+      const n = s.groups.indexOf(g),
+        next = n + a.direction;
+      if (s.groups[next]) [s.groups[n], s.groups[next]] = [s.groups[next], g];
+      break;
+    }
     case "add": {
+      const settings = a.url ? subscription.options(a) : {};
+      if (a.url && !(await consent(a.url, settings)))
+        return { cancelled: true };
       const data = a.url
-        ? await update({
-            url: a.url,
-            agent: a.agent,
-            filter: a.filter,
-            limit: a.limit,
-            udp: a.udp,
-            tfo: a.tfo,
-          })
+        ? await update(
+            {
+              url: a.url,
+              agent: settings.hwid ? undefined : a.agent,
+              ...settings,
+              udp: a.udp,
+              tfo: a.tfo,
+            },
+            undefined,
+            identify,
+          )
         : parse(a.input);
       const obj = {
         ...data,
@@ -648,6 +728,9 @@ async function run(action, a = {}) {
         s,
         a.id,
         !!core.child,
+        undefined,
+        identify,
+        a.kind,
       );
       msg =
         r.done + r.failed === 0
@@ -655,6 +738,7 @@ async function run(action, a = {}) {
           : "Обновлено " +
             r.done +
             (r.failed ? " · Сохранены прежние данные для " + r.failed : "");
+      if (g?.reason) msg = subscription.reasons[g.reason];
       break;
     }
     case "duplicate":
@@ -702,6 +786,7 @@ async function run(action, a = {}) {
 app.whenReady().then(async () => {
   const dir = app.getPath("userData");
   file = path.join(dir, "profiles.bin");
+  identify = subscription.vault(dir, safeStorage);
   const base = app.isPackaged
     ? process.resourcesPath
     : path.join(__dirname, "build");
@@ -832,11 +917,15 @@ app.whenReady().then(async () => {
     busy = true;
     try {
       return { ...(await run(action, args)), state: view() };
-    } catch {
+    } catch (error) {
+      if (error instanceof subscription.ProviderError)
+        return { state: view(), error: error.message };
       return {
         state: view(),
         error:
           {
+            subOptions:
+              "Проверьте фильтры, максимум от 0 до 5000 и интервал от 1 до 24 ч.",
             moduleURL:
               "Проверьте HTTPS-адрес. Переходы запрещены, нужны поддерживаемые правила.",
             scenario: "Проверьте команды и названия сервисов. До 64 строк.",
@@ -861,6 +950,26 @@ app.whenReady().then(async () => {
       busy = false;
     }
   });
+  setInterval(async () => {
+    if (
+      quitting ||
+      busy ||
+      core.child ||
+      tunnel.active ||
+      system.active ||
+      health.retryAt ||
+      !state.groups.some((g) => subscription.due(g))
+    )
+      return;
+    busy = true;
+    try {
+      await run("refresh", { kind: "scheduled" });
+      if (!win.isDestroyed()) win.webContents.send("subscription-update");
+    } catch {
+    } finally {
+      busy = false;
+    }
+  }, 60000);
   await win.loadFile(path.join(__dirname, "index.html"));
 });
 let quitting = false;

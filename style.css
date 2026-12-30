@@ -414,3 +414,11 @@ body.busy aside {
   font-family: ui-monospace, monospace;
   font-size: 13px;
 }
+
+dialog {
+  max-height: 90vh;
+  overflow-y: auto;
+}
+input:disabled {
+  opacity: 0.5;
+}

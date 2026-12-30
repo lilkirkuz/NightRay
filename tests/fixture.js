@@ -38,10 +38,31 @@ dialog.showOpenDialog = async (_, opts) => ({
         : mod,
   ],
 });
+// No provider traffic in UI tests. Only the local core API and a synthetic response.
+globalThis.subscriptionFlags = [];
+globalThis.allowSubscription = false;
+const nativeFetch = globalThis.fetch;
+globalThis.fetch = async (url, options) => {
+  const u = new URL(url);
+  if (u.origin === "https://example.invalid") {
+    globalThis.subscriptionFlags.push(!!options.headers["x-hwid"]);
+    return new Response(
+      "http://127.0.0.1:18080#West\nhttp://127.0.0.1:18081#East",
+    );
+  }
+  if (u.hostname === "127.0.0.1" && u.protocol === "http:")
+    return nativeFetch(url, options);
+  throw Error("Outside isolated fixture");
+};
 const nativeDialog = dialog.showMessageBox.bind(dialog);
 dialog.showMessageBox = (win, opts) =>
   opts?.buttons?.[0] === "Отмена"
-    ? Promise.resolve({ response: 1 })
+    ? Promise.resolve({
+        response:
+          opts.buttons[1] === "Разрешить" && !globalThis.allowSubscription
+            ? 0
+            : 1,
+      })
     : nativeDialog(win, opts);
 const { Engine } = require("../engine");
 const original = Engine.prototype.start;

@@ -58,6 +58,10 @@ async function run() {
     assert.equal(fs.realpathSync(actual[3]), fs.realpathSync(temp));
     assert.equal(await page.locator("nav button").count(), 4);
     assert.equal(await page.locator('[data-s="connect"]').isChecked(), false);
+    await click("p4");
+    assert.equal(await page.locator('[data-s="hwid"]').isChecked(), false);
+    assert.equal(await page.locator("#interval").inputValue(), "0");
+    assert.equal(fs.existsSync(path.join(temp, "device.bin")), false);
     await click("p1");
     assert.equal(await page.locator(".service").count(), 12);
     assert.equal(

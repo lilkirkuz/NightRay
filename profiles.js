@@ -360,7 +360,8 @@ function parse(text) {
   check(nodes.length);
   return { nodes, skipped: skipped.length };
 }
-async function update(source, request = fetch) {
+const subscription = require("./subscription");
+async function update(source, request = fetch, identify) {
   const { agent, filter, limit } = source;
   check(
     !agent ||
@@ -370,12 +371,20 @@ async function update(source, request = fetch) {
   );
   check(!limit || (Number.isInteger(+limit) && +limit >= 0 && +limit <= 5000));
   check(!filter || (typeof filter === "string" && filter.length <= 512));
-  let url = source.url.trim();
-  if (url.startsWith("sub://")) url = decode(url.slice(6).split(/[?#]/)[0]);
-  const origin = new URL(url);
-  check(origin.protocol === "https:" && !origin.username && !origin.password);
+  const origin = subscription.address(source.url);
+  const url = origin.href;
   const signal = AbortSignal.timeout(15000);
-  const headers = { "User-Agent": agent || "NightRay/0.3 Clash.Meta" };
+  const headers = { "User-Agent": (!source.hwid && agent) || "NightRay/0.6.0" };
+  if (source.hwid === true) {
+    try {
+      const value = identify(origin.origin);
+      if (typeof value !== "string" || !/^[a-zA-Z0-9=-]{10,64}$/.test(value))
+        throw Error();
+      headers["x-hwid"] = value;
+    } catch {
+      throw new subscription.ProviderError("device");
+    }
+  }
   if (source.etag && source.nodes?.length)
     headers["If-None-Match"] = source.etag;
   let target = url,
@@ -383,18 +392,35 @@ async function update(source, request = fetch) {
     retried = false;
   for (let hops = 0; hops < 5; hops++) {
     try {
-      r = await request(target, { signal, redirect: "manual", headers });
+      r = await request(target, {
+        signal,
+        redirect: "manual",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers,
+      });
     } catch (error) {
       if (signal.aborted || retried) throw error;
       retried = true;
       continue;
+    }
+    const problem = subscription.responseError(r.headers);
+    if (problem) {
+      await r.body?.cancel();
+      throw new subscription.ProviderError(problem);
     }
     if (r.status === 304 && source.nodes?.length)
       return { ...source, updated: Date.now() };
     if ([301, 302, 303, 307, 308].includes(r.status)) {
       const next = new URL(r.headers.get("location"), target);
       await r.body?.cancel();
-      check(next.origin === origin.origin && !next.username && !next.password);
+      if (
+        !r.headers.get("location") ||
+        next.origin !== origin.origin ||
+        next.username ||
+        next.password
+      )
+        throw new subscription.ProviderError("redirect");
       target = next.href;
       continue;
     }
@@ -417,7 +443,11 @@ async function update(source, request = fetch) {
     check(size < 4194304);
     chunks.push(b);
   }
-  const data = parse(Buffer.concat(chunks).toString());
+  const body = Buffer.concat(chunks).toString();
+  if (headers["x-hwid"] && body.includes(headers["x-hwid"])) throw Error();
+  const data = parse(body);
+  if (headers["x-hwid"] && JSON.stringify(data).includes(headers["x-hwid"]))
+    throw Error();
   const quota = {};
   for (const item of (r.headers?.get("subscription-userinfo") || "").split(
     ";",
@@ -431,6 +461,10 @@ async function update(source, request = fetch) {
     data.nodes = data.nodes.filter((n) =>
       n.name.toLowerCase().includes(filter.toLowerCase()),
     );
+  if (source.exclude)
+    data.nodes = data.nodes.filter(
+      (n) => !n.name.toLowerCase().includes(source.exclude.toLowerCase()),
+    );
   if (+limit > 0) data.nodes = data.nodes.slice(0, +limit);
   check(data.nodes.length);
   const result = {
@@ -439,7 +473,9 @@ async function update(source, request = fetch) {
     id: source.id || randomUUID(),
     ...data,
     quota,
-    etag: r.headers.get("etag") || undefined,
+    deviceLimit:
+      r.headers.get("x-hwid-active")?.trim().toLowerCase() === "true",
+    etag: source.hwid ? undefined : r.headers.get("etag") || undefined,
     updated: Date.now(),
   };
   if (
@@ -452,8 +488,24 @@ async function update(source, request = fetch) {
 }
 module.exports = { parse, update, clean };
 
-async function refreshGroups(s, id, active, request = fetch) {
-  const groups = s.groups.filter((g) => g.url && (!id || g.id === id));
+async function refreshGroups(
+  s,
+  id,
+  active,
+  request = fetch,
+  identify,
+  kind = "manual",
+) {
+  const groups = s.groups.filter(
+    (g) =>
+      g.url &&
+      (!id || g.id === id) &&
+      (kind === "scheduled"
+        ? subscription.due(g)
+        : kind === "open"
+          ? !g.hwid
+          : true),
+  );
   let done = 0,
     failed = 0;
   const queue = [...groups];
@@ -461,7 +513,8 @@ async function refreshGroups(s, id, active, request = fetch) {
     while (queue.length) {
       const old = queue.shift();
       try {
-        const fresh = await update(old, request);
+        if (kind === "scheduled") old.scheduled = Date.now();
+        const fresh = await update(old, request, identify);
         if (old.id === s.group) {
           const before = old.nodes[s.index];
           const matches = (n) =>
@@ -476,9 +529,11 @@ async function refreshGroups(s, id, active, request = fetch) {
           if (i < 0 && active) throw Error();
           s.index = Math.max(0, i);
         }
-        Object.assign(old, fresh, { failed: false });
+        Object.assign(old, fresh, { failed: false, reason: undefined });
         done++;
-      } catch {
+      } catch (error) {
+        old.reason =
+          error instanceof subscription.ProviderError ? error.code : undefined;
         old.failed = true;
         failed++;
       }
