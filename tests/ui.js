@@ -1,0 +1,61 @@
+const { _electron: electron } = require("playwright-core"),
+  fs = require("node:fs"),
+  assert = require("node:assert/strict"),
+  os = require("node:os"),
+  path = require("node:path");
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nightray-ui-"));
+async function check() {
+  for (const pass of [1, 2]) {
+    const app = await electron.launch({
+      args: ["--user-data-dir=" + dir, "tests/fixture.js"],
+    });
+    try {
+      const page = await app.firstWindow();
+      page.setDefaultTimeout(5000);
+      page.on("pageerror", (e) => console.error(e.message));
+      const click = (a) =>
+        page
+          .locator('[data-a="' + a + '"]')
+          .first()
+          .click();
+      await page.locator("nav").waitFor();
+      await click("p1");
+      const toggle = page.getByRole("checkbox", { name: "YouTube" });
+      if (pass === 2) {
+        assert.equal(await toggle.isChecked(), false);
+        await click("p0");
+        await page.getByText("Test server").waitFor();
+        continue;
+      }
+      assert.equal(await toggle.isChecked(), true);
+      await page.screenshot({ path: "build/services.png" });
+      await toggle.click();
+      await click("p0");
+      await click("p4");
+      await click("p8");
+      await click("type:23");
+      await page.locator("#input").fill("http://127.0.0.1:18000#Test%20server");
+      await click("save");
+      await page.getByText("Test server").waitFor();
+      await page.waitForSelector("output:empty", { state: "attached" });
+      await page.screenshot({ path: "build/home.png" });
+      await page.locator('[data-s="connect"]').click();
+      await page.getByText(/Локальный прокси ·/).waitFor();
+      await click("p2");
+      await page.getByText("Получено").waitFor();
+      await click("p0");
+      await page.locator('[data-s="connect"]').click();
+      await page.getByText("Не подключено").waitFor();
+      await click("p3");
+      await page.setViewportSize({ width: 500, height: 670 });
+      await page.screenshot({ path: "build/settings.png" });
+    } finally {
+      await app.close();
+    }
+  }
+  console.log("UI + restart OK");
+}
+check().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

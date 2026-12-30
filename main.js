@@ -1,0 +1,431 @@
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  safeStorage,
+  dialog,
+  clipboard,
+  Menu,
+} = require("electron");
+const { randomUUID } = require("node:crypto"),
+  path = require("node:path"),
+  fs = require("node:fs"),
+  net = require("node:net");
+const { Engine, services, lookup, config } = require("./engine"),
+  { parse, update } = require("./profiles");
+const QR = require("qrcode"),
+  jsQR = require("jsqr"),
+  YAML = require("yaml");
+app.setName("NightRay");
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  return;
+}
+const { SystemProxy } = require("./system");
+let system;
+let state = {
+    groups: [],
+    enabled: { YouTube: true },
+    custom: {},
+    mode: "rules",
+    other: false,
+    port: 17890,
+    ipv6: true,
+    theme: "dark",
+    index: 0,
+  },
+  win,
+  core,
+  file,
+  busy = false;
+const group = (s) => s.groups.find((g) => g.id === s.group);
+const view = () => ({
+  ...state,
+  services: { ...services, ...state.custom },
+  system: system.active,
+  active: !!core.child,
+  groups: state.groups.map((g) => ({
+    id: g.id,
+    name: g.name,
+    subscription: !!g.url,
+    updated: g.updated,
+    skipped: g.skipped,
+    nodes: g.nodes.map((p) => ({
+      name: p.name,
+      type: p.type,
+      transport: p.flow || p.network || (p.tls ? "TLS" : ""),
+    })),
+  })),
+});
+function save(s) {
+  if (!safeStorage.isEncryptionAvailable()) throw Error();
+  fs.writeFileSync(
+    file + ".tmp",
+    safeStorage.encryptString(JSON.stringify(s)),
+    { mode: 0o600 },
+  );
+  fs.renameSync(file + ".tmp", file);
+}
+function probe(p) {
+  return new Promise((resolve) => {
+    const start = Date.now(),
+      socket = net.connect(p.port, p.server);
+    function done(value) {
+      socket.destroy();
+      resolve(value);
+    }
+    socket.setTimeout(5000, () => done("Тайм-аут"));
+    socket.on("error", () => done("Недоступен"));
+    socket.on("connect", () => done(Date.now() - start + " мс"));
+  });
+}
+function domain(input) {
+  const name = new URL("https://" + input.trim()).hostname;
+  if (
+    !/^[a-z0-9.-]+$/.test(name) ||
+    name.includes("..") ||
+    name.endsWith(".") ||
+    name.startsWith(".") ||
+    name === "constructor"
+  )
+    throw Error();
+  return name;
+}
+async function run(action, a = {}) {
+  const s = structuredClone(state),
+    g = s.groups.find((x) => x.id === a.id),
+    p = g?.nodes[a.i];
+  let msg = "";
+  switch (action) {
+    case "view":
+      return {};
+    case "system":
+      if (system.active) system.restore();
+      else {
+        const running = !!core.child;
+        if (!running) await core.start(s);
+        try {
+          system.enable(s.port);
+        } catch (error) {
+          if (!running && !system.active) await core.stop();
+          throw error;
+        }
+      }
+      return {};
+    case "connect":
+      if (core.child || system.active) {
+        system.restore();
+        await core.stop();
+      } else await core.start(s);
+      return {};
+    case "test":
+      if (!p && !group(s)) return { error: "Сначала добавьте сервер" };
+      return { msg: await probe(p || group(s).nodes[s.index]) };
+    case "rules": {
+      const r = require("./rules").parseRules(a.input);
+      s.imported = r.list;
+      if (r.other !== undefined) s.other = r.other;
+      s.mode = "rules";
+      msg = "Импортировано " + r.list.length + " · Пропущено " + r.skipped;
+      break;
+    }
+    case "clearRules":
+      s.imported = [];
+      break;
+    case "lookup":
+      return {
+        msg: {
+          DIRECT: "Напрямую",
+          NightRay: "Через прокси",
+          REJECT: "Блокировать",
+        }[lookup(s, domain(a.host))],
+      };
+    case "stats": {
+      if (!core.child) return { stats: null };
+      const d = await core.api("/connections");
+      return {
+        stats: {
+          up: d.uploadTotal,
+          down: d.downloadTotal,
+          since: core.since,
+          items: (d.connections || [])
+            .slice(0, 100)
+            .map((c) => [
+              c.metadata.host || c.metadata.destinationIP,
+              c.chains.join(" → "),
+            ]),
+        },
+      };
+    }
+    case "disconnectAll":
+      await core.api("/connections", "DELETE");
+      return {};
+    case "choose":
+      if (!p) throw Error();
+      s.index = a.i;
+      s.group = g.id;
+      break;
+    case "option":
+      if (!["other", "ipv6", "port", "mode", "theme"].includes(a.key))
+        throw Error();
+      if (a.key === "port" && system.active)
+        return { error: "Сначала отключите системный прокси." };
+      if (
+        a.key === "port" &&
+        (!Number.isInteger(a.value) || a.value < 1024 || a.value > 65535)
+      )
+        throw Error();
+      s[a.key] = a.value;
+      break;
+    case "switch":
+      s.enabled[a.name] = !s.enabled[a.name];
+      s.mode = "rules";
+      break;
+    case "custom": {
+      const d = domain(a.host);
+      if (
+        Object.values({ ...services, ...s.custom }).some((x) =>
+          x.split(" ").includes(d),
+        )
+      )
+        throw Error();
+      s.custom[d] = d;
+      s.enabled[d] = true;
+      s.mode = "rules";
+      break;
+    }
+    case "uncustom":
+      delete s.custom[a.name];
+      delete s.enabled[a.name];
+      break;
+    case "paste":
+      return { input: clipboard.readText().trim() };
+    case "qr": {
+      const img = clipboard.readImage(),
+        size = img.getSize();
+      if (!size.width || size.width * size.height > 10000000) throw Error();
+      const b = img.toBitmap({ scaleFactor: 1 });
+      for (let i = 0; i < b.length; i += 4) {
+        const v = b[i];
+        b[i] = b[i + 2];
+        b[i + 2] = v;
+      }
+      const result = jsQR(new Uint8ClampedArray(b), size.width, size.height);
+      if (!result) throw Error();
+      return { input: result.data };
+    }
+    case "details":
+      return { input: YAML.stringify({ proxies: [p] }) };
+    case "edit": {
+      if (!p) throw Error();
+      const data = parse(a.input);
+      if (data.nodes.length !== 1 || data.skipped) throw Error();
+      g.nodes[a.i] = data.nodes[0];
+      break;
+    }
+    case "showQR":
+      return {
+        image: await QR.toDataURL(YAML.stringify({ proxies: [p] }), {
+          width: 350,
+        }),
+      };
+    case "file": {
+      const r = await dialog.showOpenDialog(win, { properties: ["openFile"] });
+      if (r.canceled) return {};
+      const f = r.filePaths[0];
+      if (fs.statSync(f).size > 4194304) throw Error();
+      return { input: fs.readFileSync(f, "utf8") };
+    }
+    case "export": {
+      const { filePath } = await dialog.showSaveDialog(win, {
+        defaultPath: "NightRay.yaml",
+      });
+      if (filePath)
+        fs.writeFileSync(
+          filePath,
+          YAML.stringify({ proxies: s.groups.flatMap((g) => g.nodes) }),
+          { mode: 0o600, flag: "wx" },
+        );
+      return {};
+    }
+    case "add": {
+      const data = a.url ? await update(a) : parse(a.input);
+      const obj = {
+        ...data,
+        id: randomUUID(),
+        name:
+          a.name?.trim() ||
+          (a.url ? "Подписка " : "Серверы ") + (s.groups.length + 1),
+      };
+      s.groups.push(obj);
+      if (!s.group) {
+        s.group = obj.id;
+        s.index = 0;
+      }
+      msg = "Добавлено " + obj.nodes.length + " · Пропущено " + obj.skipped;
+      break;
+    }
+    case "refresh": {
+      for (const old of g ? [g] : s.groups.filter((x) => x.url)) {
+        const fresh = await update(old);
+        if (old.id === s.group) {
+          const before = old.nodes[s.index],
+            idx = fresh.nodes.findIndex(
+              (n) =>
+                n.name === before.name &&
+                n.type === before.type &&
+                n.server === before.server,
+            );
+          if (idx < 0 && core.child)
+            return {
+              error:
+                "Выбранный сервер исчез. Отключите прокси перед обновлением.",
+            };
+          s.index = Math.max(0, idx);
+        }
+        Object.assign(old, fresh);
+      }
+      msg = "Подписки обновлены";
+      break;
+    }
+    case "duplicate":
+      s.groups.push({ id: randomUUID(), name: "Копия", nodes: [p] });
+      break;
+    case "delete":
+      if (p) {
+        g.nodes.splice(a.i, 1);
+        if (s.group === g.id && a.i < s.index) s.index--;
+      }
+      if (!p || !g.nodes.length) s.groups = s.groups.filter((x) => x !== g);
+      if (s.group === g.id && (!p || a.i === state.index)) {
+        system.restore();
+        await core.stop();
+        s.group = s.groups[0]?.id;
+        s.index = 0;
+      }
+      break;
+    default:
+      throw Error();
+  }
+  const restart =
+    core.child && JSON.stringify(config(state)) !== JSON.stringify(config(s));
+  try {
+    if (restart) {
+      await core.stop();
+      await core.start(s);
+    }
+    save(s);
+    state = s;
+  } catch (e) {
+    if (restart) {
+      await core.stop();
+      await core.start(state);
+    }
+    throw e;
+  }
+  return { msg };
+}
+app.whenReady().then(async () => {
+  const dir = app.getPath("userData");
+  file = path.join(dir, "profiles.bin");
+  try {
+    if (fs.existsSync(file))
+      state = JSON.parse(safeStorage.decryptString(fs.readFileSync(file)));
+  } catch {
+    dialog.showErrorBox(
+      "NightRay",
+      "Не удалось расшифровать профили. Данные сохранены без изменений.",
+    );
+    app.quit();
+    return;
+  }
+  const base = app.isPackaged
+    ? process.resourcesPath
+    : path.join(__dirname, "build");
+  system = new SystemProxy(dir, base);
+  system.codec = safeStorage;
+  if (system.active) {
+    try {
+      system.restore();
+    } catch {
+      dialog.showErrorBox(
+        "NightRay",
+        "Не удалось вернуть прежний прокси. Проверьте сетевые настройки ОС.",
+      );
+    }
+  }
+  core = new Engine(
+    path.join(base, process.platform === "win32" ? "mihomo.exe" : "mihomo"),
+    dir,
+  );
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
+      { role: "editMenu" },
+      { role: "windowMenu" },
+    ]),
+  );
+  setInterval(() => {
+    if (!busy && !core.child && system.active && !system.failed) {
+      try {
+        system.restore();
+      } catch {
+        system.failed = true;
+      }
+    }
+  }, 1500);
+  win = new BrowserWindow({
+    width: 1024,
+    height: 768,
+    minWidth: 480,
+    minHeight: 520,
+    backgroundColor: "#000000",
+    autoHideMenuBar: true,
+    titleBarStyle: process.platform === "darwin" ? "hidden" : "default",
+    icon: path.join(__dirname, "logo.png"),
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (e) => e.preventDefault());
+  ipcMain.handle("request", async (e, action, args) => {
+    if (e.senderFrame !== win.webContents.mainFrame || busy)
+      return { error: "Дождитесь завершения операции" };
+    busy = true;
+    try {
+      return { ...(await run(action, args)), state: view() };
+    } catch {
+      return {
+        state: view(),
+        error:
+          {
+            system:
+              "Не удалось изменить системный прокси. Проверьте текущий прокси, PAC и разрешения ОС.",
+            connect: "Не удалось запустить прокси. Проверьте сервер и порт.",
+            add: "Проверьте формат, адрес HTTPS или фильтр. Поддерживаемых узлов не найдено.",
+            refresh: "Обновление не удалось. Старый список сохранён.",
+            qr: "Скопируйте изображение QR-кода.",
+            export: "Выберите новое имя файла.",
+          }[action] || "Операция не выполнена. Проверьте параметры.",
+      };
+    } finally {
+      busy = false;
+    }
+  });
+  await win.loadFile(path.join(__dirname, "index.html"));
+});
+app.on("before-quit", () => {
+  try {
+    system?.restore();
+  } catch {
+    dialog.showErrorBox(
+      "NightRay",
+      "Проверьте системный прокси. Резервная копия сохранена.",
+    );
+  }
+  core?.child?.kill();
+});
+app.on("window-all-closed", () => app.quit());
