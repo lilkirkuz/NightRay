@@ -37,9 +37,12 @@ function clean(p) {
       p.port <= 65535,
   );
   // Never pass process settings, local file references or routing overrides from a subscription.
-  if (transports.external(p)) transports.validate(p);
+  if (p.network === "xhttp") {
+    if (!["vless", "vmess", "trojan"].includes(p.type) || p.flow) throw Error();
+    p["xhttp-opts"] = require("./xhttp").settings(p["xhttp-opts"] || {});
+  } else if (transports.external(p)) transports.validate(p);
   const keys =
-    "type server port endpoint congestion pin username password uuid alterId cipher tls sni servername client-fingerprint reality-opts alpn network grpc-opts ws-opts h2-opts http-opts flow packet-encoding udp tfo obfs obfs-param protocol protocol-param auth-str auth up down obfs-password token congestion-controller ip ipv6 private-key public-key pre-shared-key mtu reserved dns version psk obfs-opts plugin plugin-opts ws mux fingerprint udp-over-tcp encryption".split(
+    "type server port xhttp-opts endpoint congestion pin username password uuid alterId cipher tls sni servername client-fingerprint reality-opts alpn network grpc-opts ws-opts h2-opts http-opts flow packet-encoding udp tfo obfs obfs-param protocol protocol-param auth-str auth up down obfs-password token congestion-controller ip ipv6 private-key public-key pre-shared-key mtu reserved dns version psk obfs-opts plugin plugin-opts ws mux fingerprint udp-over-tcp encryption".split(
       " ",
     );
   const out = Object.fromEntries(
@@ -49,6 +52,7 @@ function clean(p) {
     check(typeof p.uuid === "string" && p.uuid.length > 0);
   if (["ss", "ssr", "trojan", "hysteria2", "anytls"].includes(p.type))
     check(typeof p.password === "string" && p.password.length > 0);
+  if (p.network === "xhttp" && p.type === "trojan") check(p.password);
   if (p.type === "ss" || p.type === "ssr") check(p.cipher);
   if (p.type === "wireguard")
     check(p.ip && p["public-key"] && p["private-key"]);
@@ -104,6 +108,7 @@ function line(raw) {
     const v = JSON.parse(value);
     const query = new URLSearchParams({
       type: v.net || "tcp",
+      mode: v.mode || "auto",
       security: v.tls || "",
       host: v.host || "",
       path: v.path || "",
@@ -224,8 +229,18 @@ function line(raw) {
   if (q.fp) p["client-fingerprint"] = q.fp;
   if (q.alpn) p.alpn = q.alpn.split(",");
   if (["vless", "vmess", "trojan"].includes(type)) {
-    const net = q.type || q.obfs || "tcp";
-    check(["tcp", "ws", "grpc", "h2", "http", "none"].includes(net));
+    let net = q.type || q.obfs || "tcp";
+    if (net === "splithttp") net = "xhttp";
+    if (net === "xhttp") {
+      const extra = q.extra ? JSON.parse(q.extra) : {};
+      p["xhttp-opts"] = {
+        ...extra,
+        path: q.path || "/",
+        host: q.host || "",
+        mode: q.mode || "auto",
+      };
+    }
+    check(["xhttp", "tcp", "ws", "grpc", "h2", "http", "none"].includes(net));
     if (net !== "none") p.network = net;
     if (net === "ws")
       p["ws-opts"] = {
@@ -300,13 +315,44 @@ async function update(source, request = fetch) {
   const { agent, filter, limit } = source;
   let url = source.url.trim();
   if (url.startsWith("sub://")) url = decode(url.slice(6).split(/[?#]/)[0]);
-  check(/^https:\/\//i.test(url) && !new URL(url).username);
-  const r = await request(url, {
-    signal: AbortSignal.timeout(15000),
-    redirect: "error",
-    headers: { "User-Agent": agent || "NightRay/0.2 Clash.Meta" },
-  });
-  check(r.ok);
+  const origin = new URL(url);
+  check(origin.protocol === "https:" && !origin.username && !origin.password);
+  const signal = AbortSignal.timeout(15000);
+  const headers = { "User-Agent": agent || "NightRay/0.3 Clash.Meta" };
+  if (source.etag && source.nodes?.length)
+    headers["If-None-Match"] = source.etag;
+  let target = url,
+    r,
+    retried = false;
+  for (let hops = 0; hops < 5; hops++) {
+    try {
+      r = await request(target, { signal, redirect: "manual", headers });
+    } catch (error) {
+      if (signal.aborted || retried) throw error;
+      retried = true;
+      continue;
+    }
+    if (r.status === 304 && source.nodes?.length)
+      return { ...source, updated: Date.now() };
+    if ([301, 302, 303, 307, 308].includes(r.status)) {
+      const next = new URL(r.headers.get("location"), target);
+      await r.body?.cancel();
+      check(next.origin === origin.origin && !next.username && !next.password);
+      target = next.href;
+      continue;
+    }
+    if ([502, 503, 504].includes(r.status) && !retried) {
+      retried = true;
+      await r.body?.cancel();
+      continue;
+    }
+    break;
+  }
+  check(
+    r?.ok &&
+      r.status === 200 &&
+      Number(r.headers.get("content-length") || 0) < 4194304,
+  );
   const chunks = [];
   let size = 0;
   for await (const b of r.body) {
@@ -336,7 +382,45 @@ async function update(source, request = fetch) {
     id: source.id || randomUUID(),
     ...data,
     quota,
+    etag: r.headers.get("etag") || undefined,
     updated: Date.now(),
   };
 }
 module.exports = { parse, update, clean };
+
+async function refreshGroups(s, id, active, request = fetch) {
+  const groups = s.groups.filter((g) => g.url && (!id || g.id === id));
+  let done = 0,
+    failed = 0;
+  const queue = [...groups];
+  async function worker() {
+    while (queue.length) {
+      const old = queue.shift();
+      try {
+        const fresh = await update(old, request);
+        if (old.id === s.group) {
+          const before = old.nodes[s.index];
+          const matches = (n) =>
+            n.type === before.type &&
+            n.server === before.server &&
+            n.port === before.port;
+          let i = fresh.nodes.findIndex(
+            (n) => matches(n) && n.name === before.name,
+          );
+          if (i < 0 && fresh.nodes.filter(matches).length === 1)
+            i = fresh.nodes.findIndex(matches);
+          if (i < 0 && active) throw Error();
+          s.index = Math.max(0, i);
+        }
+        Object.assign(old, fresh, { failed: false });
+        done++;
+      } catch {
+        old.failed = true;
+        failed++;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(3, groups.length) }, worker));
+  return { done, failed };
+}
+module.exports.refreshGroups = refreshGroups;

@@ -65,4 +65,29 @@ function parseRules(text) {
   if (!list.length || list.length > 10000) throw Error("No valid domain rules");
   return { list, skipped, other };
 }
-module.exports = { parseRules };
+function serialize(rows) {
+  return rows
+    .map(([type, destination, via, flag]) =>
+      [type, destination, via === "NightRay" ? "PROXY" : via, flag]
+        .filter(Boolean)
+        .join(","),
+    )
+    .join("\n");
+}
+function moduleFrom(text, name = "Модуль") {
+  const title = text.match(/^#!name\s*=\s*(.{1,80})/im)?.[1];
+  const parsed = parseRules(text);
+  return {
+    id: require("node:crypto").randomUUID(),
+    name: title || name,
+    enabled: true,
+    list: parsed.list,
+  };
+}
+function ordered(state) {
+  return [
+    ...(state.modules || []).filter((m) => m.enabled).flatMap((m) => m.list),
+    ...(state.imported || []),
+  ];
+}
+module.exports = { parseRules, serialize, moduleFrom, ordered };

@@ -126,6 +126,33 @@ async function build() {
       );
       return file;
     });
+    const [variant, digest] = {
+      "darwin-x64": [
+        "macos-64",
+        "feb840618e02b5df981a920f19b00222c5ff939dfde8e56ac2f7b2cf5a91e6da",
+      ],
+      "darwin-arm64": [
+        "macos-arm64-v8a",
+        "c3557df4142391c5d10e9f05ef35bd7ed5ea0bb6e6d847eeb03ec350db2f130d",
+      ],
+      "win32-x64": [
+        "windows-64",
+        "911102b2e68f91e38c44a54081657c25c586a1f4119a809b68e24c2e382a369d",
+      ],
+    }[target];
+    const xr = path.resolve(path.dirname(bin), win ? "nr-xray.exe" : "nr-xray");
+    const bundle = new (require("adm-zip"))(
+      artifact(
+        "XTLS/Xray-core",
+        "v26.12.22",
+        "Xray-" + variant + ".zip",
+        digest,
+      ),
+    );
+    fs.writeFileSync(xr, bundle.getEntry(win ? "xray.exe" : "xray").getData(), {
+      mode: 0o755,
+    });
+    helpers.push(xr);
     if (process.argv.includes("--core")) continue;
     const zip = "electron-v" + version + "-" + target + ".zip";
     artifact(
@@ -150,13 +177,15 @@ async function build() {
         bin,
         ...helpers,
         "native/AGPL-3.0.txt",
+        "native/Xray-LICENSE.txt",
+        "COMPATIBILITY.md",
         ...(win ? ["native/Wintun-LICENSE.txt"] : ["build/proxy-helper"]),
         "LICENSE",
         "README.md",
       ],
       ignore: (file) =>
         !!file &&
-        !/^\/(node_modules(\/|$)|(package\.json|system\.js|tunnel\.js|transports\.js|rules\.js|engine\.js|main\.js|preload\.js|profiles\.js|index\.html|style\.css|ui\.js|logo\.png)$)/.test(
+        !/^\/(node_modules(\/|$)|(package\.json|portable\.js|xhttp\.js|system\.js|tunnel\.js|transports\.js|rules\.js|engine\.js|main\.js|preload\.js|profiles\.js|index\.html|style\.css|ui\.js|logo\.png)$)/.test(
           file,
         ),
     });

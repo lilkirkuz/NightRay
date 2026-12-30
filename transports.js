@@ -2,7 +2,8 @@ const { spawn } = require("node:child_process");
 const net = require("node:net"),
   path = require("node:path");
 const { setTimeout: sleep } = require("node:timers/promises");
-const external = (p) => p?.type === "brook" || p?.type === "juicity";
+const external = (p) =>
+  p?.network === "xhttp" || p?.type === "brook" || p?.type === "juicity";
 const kinds = {
   server: "tcp",
   wsserver: "ws",
@@ -86,17 +87,19 @@ function validate(p) {
   )
     throw Error();
 }
-function options(p, port) {
+function options(p, port, relay) {
+  if (p.network === "xhttp") return require("./xhttp").xray(p, port, relay);
+  const local = relay ? "127.0.0.1:" + relay : null;
   validate(p);
   if (p.type === "juicity")
     return {
       port,
       pin: p.pin,
-      remotePort: p.port,
-      server: p.server,
+      remotePort: relay || p.port,
+      server: relay ? "127.0.0.1" : p.server,
       uuid: p.uuid,
       password: p.password,
-      sni: p.sni,
+      sni: p.sni || p.server,
       congestion: p.congestion || "bbr",
     };
   const kind = Object.keys(kinds).find(
@@ -106,7 +109,7 @@ function options(p, port) {
     (p.server.includes(":") ? "[" + p.server + "]" : p.server) + ":" + p.port;
   const target =
     kind === "server"
-      ? address
+      ? local || address
       : p.network + "://" + address + (p.endpoint || "/ws");
   return {
     port,
@@ -114,20 +117,31 @@ function options(p, port) {
       "brook://" +
       kind +
       "?" +
-      new URLSearchParams({ [kind]: target, password: p.password }),
+      new URLSearchParams({
+        [kind]: target,
+        password: p.password,
+        ...(local && kind !== "server" ? { address: local } : {}),
+      }),
   };
 }
-async function startAdapter(dir, p, port) {
+async function startAdapter(dir, p, port, relay) {
   if (!external(p)) throw Error();
-  const data = options(p, port);
+  const data = options(p, port, relay),
+    xhttp = p.network === "xhttp";
   const bin = path.join(
     dir,
-    "nr-" + p.type + (process.platform === "win32" ? ".exe" : ""),
+    "nr-" +
+      (xhttp ? "xray" : p.type) +
+      (process.platform === "win32" ? ".exe" : ""),
   );
-  const child = spawn(bin, [], {
-    stdio: ["pipe", "ignore", "ignore"],
-    windowsHide: true,
-  });
+  const child = spawn(
+    bin,
+    xhttp ? ["run", "-c", "stdin:", "-format", "json"] : [],
+    {
+      stdio: ["pipe", "ignore", "ignore"],
+      windowsHide: true,
+    },
+  );
   let failed = false;
   child.once("error", () => {
     failed = true;
@@ -135,7 +149,8 @@ async function startAdapter(dir, p, port) {
   child.stdin.on("error", () => {
     failed = true;
   });
-  child.stdin.write(JSON.stringify(data) + "\n");
+  if (xhttp) child.stdin.end(JSON.stringify(data));
+  else child.stdin.write(JSON.stringify(data) + "\n");
   for (let i = 0; i < 60 && !failed && child.exitCode === null; i++) {
     await sleep(60);
     const ready = await new Promise((resolve) => {
@@ -147,6 +162,7 @@ async function startAdapter(dir, p, port) {
         resolve(ok);
       }
       socket.setTimeout(500, () => finish(false));
+      socket.once("close", () => resolve(false));
       socket.on("error", () => finish(false));
       socket.once("data", (b) => finish(b[0] === 5 && b[1] === 0));
     });

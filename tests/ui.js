@@ -57,6 +57,41 @@ async function check() {
       await page.getByText("Не подключено").waitFor();
       await click("p3");
       assert.equal(await page.locator('[data-s="tun"]').isChecked(), false);
+      await click("p2");
+      const archive = async (action) => {
+        if (action === "restore") page.once("dialog", (d) => d.accept());
+        await click(action);
+        await page.locator("#pass1").fill("synthetic test phrase");
+        if (action === "backup")
+          await page.locator("#pass2").fill("synthetic test phrase");
+        await click("portable:" + action);
+        await page.waitForSelector("body:not(.busy) [data-a=backup]");
+      };
+      await archive("backup");
+      assert.ok(fs.existsSync(path.join(dir, "test.nray")));
+      await click("p1");
+      await click("p10");
+      await click("moduleAdd");
+      const mod = page.locator('[data-s^="moduleSwitch:"]');
+      await mod.waitFor();
+      await mod.click();
+      await page.waitForSelector(
+        'body:not(.busy) [data-s^="moduleSwitch:"]:not(:checked)',
+      );
+      await click("p2");
+      await archive("restore");
+      await click("p1");
+      await click("p10");
+      assert.equal(await mod.count(), 0);
+      await click("p2");
+      page.once("dialog", (d) => d.accept());
+      await click("rollback");
+      await page.waitForSelector("body:not(.busy) [data-a=backup]");
+      await click("p1");
+      await click("p10");
+      await mod.waitFor();
+      assert.equal(await mod.isChecked(), false);
+      await click("p3");
       await page.setViewportSize({ width: 500, height: 670 });
       await page.screenshot({ path: "build/settings.png" });
     } finally {

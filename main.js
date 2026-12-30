@@ -23,9 +23,33 @@ if (!app.requestSingleInstanceLock()) {
 }
 const { SystemProxy } = require("./system");
 const { Tunnel, egress } = require("./tunnel");
-const { external } = require("./transports");
+
 let system, tunnel;
 let history = [];
+const portable = require("./portable");
+const rules = require("./rules");
+function labelFor(host) {
+  if (typeof host !== "string") return "—";
+  const domain = host.toLowerCase();
+  for (const [service, domains] of Object.entries(services))
+    if (
+      domains.split(" ").some((d) => d === domain || domain.endsWith("." + d))
+    )
+      return service;
+  return net.isIP(domain) ? "IP-адрес" : "Другой домен";
+}
+function backupPath() {
+  return path.join(path.dirname(file), "previous.bin");
+}
+function backupState() {
+  fs.writeFileSync(
+    backupPath() + ".tmp",
+    safeStorage.encryptString(JSON.stringify(state)),
+    { mode: 0o600 },
+  );
+  fs.renameSync(backupPath() + ".tmp", backupPath());
+}
+
 async function shutdown() {
   try {
     await tunnel.stop();
@@ -46,11 +70,6 @@ async function switchTunnel(s) {
   if (system.active) return { error: "Сначала отключите системный прокси." };
   const selected = group(s)?.nodes[s.index];
   if (!selected) return { error: "Сначала выберите сервер." };
-  if (external(selected))
-    return {
-      error:
-        "Brook и Juicity работают в локальном и системном прокси. Для TUN выберите другой тип.",
-    };
   const previous = !!core.child;
   const route = await egress();
   if (previous) await core.stop();
@@ -84,6 +103,7 @@ let state = {
 const group = (s) => s.groups.find((g) => g.id === s.group);
 const view = () => ({
   ...state,
+  canRestore: fs.existsSync(backupPath()),
   services: { ...services, ...state.custom },
   system: system.active,
   tun: tunnel.active,
@@ -92,6 +112,7 @@ const view = () => ({
     id: g.id,
     name: g.name,
     subscription: !!g.url,
+    failed: g.failed,
     quota: g.quota,
     updated: g.updated,
     skipped: g.skipped,
@@ -168,6 +189,83 @@ async function run(action, a = {}) {
     case "test":
       if (!p && !group(s)) return { error: "Сначала добавьте сервер" };
       return { msg: await probe(p || group(s).nodes[s.index]) };
+    case "moduleAdd": {
+      const mod = rules.moduleFrom(
+        a.input,
+        "Модуль " + ((s.modules?.length || 0) + 1),
+      );
+      s.modules ??= [];
+      if (s.modules.length >= 100) throw Error();
+      s.modules.push(mod);
+      s.mode = "rules";
+      msg = "Правил в модуле " + mod.list.length;
+      break;
+    }
+    case "moduleSwitch":
+    case "moduleRemove":
+    case "moduleUp": {
+      const i = s.modules.findIndex((m) => m.id === a.id);
+      if (i < 0) throw Error();
+      if (action === "moduleRemove") s.modules.splice(i, 1);
+      else if (action === "moduleUp") {
+        if (i > 0)
+          [s.modules[i], s.modules[i - 1]] = [s.modules[i - 1], s.modules[i]];
+      } else s.modules[i].enabled = !s.modules[i].enabled;
+      break;
+    }
+    case "exportRules": {
+      const { filePath } = await dialog.showSaveDialog(win, {
+        defaultPath: "NightRay.conf",
+      });
+      if (filePath)
+        fs.writeFileSync(
+          filePath,
+          "[Rule]\n" +
+            rules.serialize(rules.ordered(s)) +
+            "\nFINAL," +
+            (s.other ? "PROXY" : "DIRECT") +
+            "\n",
+          { flag: "wx", mode: 0o600 },
+        );
+      return {};
+    }
+    case "backup": {
+      const { filePath } = await dialog.showSaveDialog(win, {
+        defaultPath: "NightRay-" + Date.now() + ".nray",
+      });
+      if (filePath)
+        fs.writeFileSync(filePath, await portable.seal(s, a.password), {
+          flag: "wx",
+          mode: 0o600,
+        });
+      return { msg: filePath ? "Зашифрованная копия сохранена" : "" };
+    }
+    case "restore":
+    case "rollback": {
+      if (core.child || tunnel.active || system.active)
+        return { error: "Перед восстановлением отключите NightRay." };
+      let data;
+      if (action === "restore") {
+        const r = await dialog.showOpenDialog(win, {
+          properties: ["openFile"],
+          filters: [{ name: "NightRay", extensions: ["nray"] }],
+        });
+        if (r.canceled) return {};
+        const f = r.filePaths[0];
+        if (fs.statSync(f).size > 16777300) throw Error();
+        data = await portable.open(fs.readFileSync(f), a.password);
+      } else
+        data = JSON.parse(
+          safeStorage.decryptString(fs.readFileSync(backupPath())),
+        );
+      backupState();
+      data.record = false;
+      data.onOpen = false;
+      save(data);
+      state = data;
+      history = [];
+      return { msg: "Профили и правила восстановлены. Подключение выключено." };
+    }
     case "rules": {
       const r = require("./rules").parseRules(a.input);
       s.imported = r.list;
@@ -191,6 +289,7 @@ async function run(action, a = {}) {
       history = [];
       return {};
     case "stats": {
+      history = history.filter((x) => Date.now() - x.seen < 900000);
       if (!core.child) return { stats: null, history };
       const d = await core.api("/connections");
       if (s.record) {
@@ -199,8 +298,9 @@ async function run(action, a = {}) {
           if (!ids.has(c.id))
             history.unshift({
               id: c.id,
-              host: c.metadata.host || c.metadata.destinationIP,
-              ip: c.metadata.destinationIP,
+              host: labelFor(c.metadata.host || c.metadata.destinationIP),
+              ip: "",
+              seen: Date.now(),
               network: c.metadata.network,
               via: c.chains.join(" → "),
               start: c.start,
@@ -217,7 +317,7 @@ async function run(action, a = {}) {
           items: (d.connections || [])
             .slice(0, 100)
             .map((c) => [
-              c.metadata.host || c.metadata.destinationIP,
+              labelFor(c.metadata.host || c.metadata.destinationIP),
               c.chains.join(" → "),
             ]),
         },
@@ -232,7 +332,17 @@ async function run(action, a = {}) {
       s.group = g.id;
       break;
     case "option":
-      if (!["other", "ipv6", "port", "mode", "theme", "record"].includes(a.key))
+      if (
+        ![
+          "other",
+          "ipv6",
+          "port",
+          "mode",
+          "theme",
+          "record",
+          "onOpen",
+        ].includes(a.key)
+      )
         throw Error();
       if (a.key === "port" && (system.active || tunnel.active))
         return { error: "Сначала отключите системный прокси." };
@@ -333,26 +443,17 @@ async function run(action, a = {}) {
       break;
     }
     case "refresh": {
-      for (const old of g ? [g] : s.groups.filter((x) => x.url)) {
-        const fresh = await update(old);
-        if (old.id === s.group) {
-          const before = old.nodes[s.index],
-            idx = fresh.nodes.findIndex(
-              (n) =>
-                n.name === before.name &&
-                n.type === before.type &&
-                n.server === before.server,
-            );
-          if (idx < 0 && core.child)
-            return {
-              error:
-                "Выбранный сервер исчез. Отключите прокси перед обновлением.",
-            };
-          s.index = Math.max(0, idx);
-        }
-        Object.assign(old, fresh);
-      }
-      msg = "Подписки обновлены";
+      const r = await require("./profiles").refreshGroups(
+        s,
+        a.id,
+        !!core.child,
+      );
+      msg =
+        r.done + r.failed === 0
+          ? "Подписок нет"
+          : "Обновлено " +
+            r.done +
+            (r.failed ? " · Сохранены прежние данные для " + r.failed : "");
       break;
     }
     case "duplicate":
@@ -373,10 +474,14 @@ async function run(action, a = {}) {
     default:
       throw Error();
   }
-  if (tunnel.active && external(group(s)?.nodes[s.index]))
-    return { error: "Перед выбором Brook или Juicity отключите TUN." };
   const restart =
     core.child && JSON.stringify(config(state)) !== JSON.stringify(config(s));
+  if (
+    ["refresh", "rules", "moduleRemove", "clearRules", "delete"].includes(
+      action,
+    )
+  )
+    backupState();
   try {
     if (restart) {
       await core.stop();
@@ -483,6 +588,10 @@ app.whenReady().then(async () => {
         state: view(),
         error:
           {
+            backup:
+              "Файл не создан. Выберите новое имя и пароль от 12 символов.",
+            restore:
+              "Не удалось открыть копию. Проверьте пароль и формат файла.",
             tun: "Не удалось включить или подтвердить отключение TUN. Проверьте права, наличие другого VPN и физический интерфейс с IPv4 DNS.",
             system:
               "Не удалось изменить системный прокси. Проверьте текущий прокси, PAC и разрешения ОС.",

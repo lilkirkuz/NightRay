@@ -21,4 +21,15 @@ bridge.Tunnel = class {
     this.active = false;
   }
 };
+const { dialog } = require("electron");
+const copy = path.join(app.getPath("userData"), "test.nray");
+const mod = path.join(app.getPath("userData"), "test.sgmodule");
+require("node:fs").writeFileSync(
+  mod,
+  "#!name=DemoRules\n[Rule]\nDOMAIN,example.org,REJECT",
+);
+dialog.showSaveDialog = async () => ({ filePath: copy });
+dialog.showOpenDialog = async (_, opts) => ({
+  filePaths: [opts.filters ? copy : mod],
+});
 require("../main");

@@ -167,7 +167,7 @@ function home() {
           const entries = g.nodes.map((p, i) => ({ ...p, i }));
           if (order) entries.sort((a, b) => a.name.localeCompare(b.name));
           return (
-            `<div class="row">${btn("fold:" + g.id, `<i>${hide ? "›" : "⌄"}</i><span>${esc(g.name)}<small>${g.nodes.length} серверов${quotaLabel(g.quota)}${g.updated ? " · " + new Date(g.updated).toLocaleString() : ""}${g.skipped ? " · пропущено " + g.skipped : ""}</small></span>`, "", "grow")}${g.subscription ? btn("refresh:" + g.id, icon(7), "Обновить") : ""}${btn("remove:" + g.id, "Удалить")}</div>` +
+            `<div class="row">${btn("fold:" + g.id, `<i>${hide ? "›" : "⌄"}</i><span>${esc(g.name)}<small>${g.failed ? "Обновление не удалось · " : ""}${g.nodes.length} серверов${quotaLabel(g.quota)}${g.updated ? " · " + new Date(g.updated).toLocaleString() : ""}${g.skipped ? " · пропущено " + g.skipped : ""}</small></span>`, "", "grow")}${g.subscription ? btn("refresh:" + g.id, icon(7), "Обновить") : ""}${btn("remove:" + g.id, "Удалить")}</div>` +
             (hide
               ? ""
               : entries
@@ -235,7 +235,7 @@ function form() {
   ].includes(kind);
   const input = subscription
     ? field("URL", "url", "https://…", draft.url, "password") +
-      field("User Agent", "agent", "NightRay/0.2 Clash.Meta", draft.agent) +
+      field("User Agent", "agent", "NightRay/0.3 Clash.Meta", draft.agent) +
       field("Фильтр", "filter", "Часть названия", draft.filter) +
       field("Максимальный", "limit", "Без ограничения", draft.limit, "number") +
       sw("UDP-переадресация", "udp", draft.udp ?? true) +
@@ -285,6 +285,15 @@ function data() {
     ) +
     section(action("Экспортировать серверы", "export"), "Серверы") +
     section(
+      action("Сохранить зашифрованную копию", "backup") +
+        action("Загрузить копию", "restore") +
+        (state.canRestore
+          ? action("Вернуться к предыдущей версии", "rollback")
+          : ""),
+      "Перенос и синхронизация",
+      "Для ручной синхронизации выберите общую папку на обоих устройствах. В копии есть подписки, серверы и правила. Пароль не сохраняется.",
+    ) +
+    section(
       sw("Запоминать подключения", "record", state.record) +
         (state.record
           ? action("Очистить журнал", "clearHistory") +
@@ -305,7 +314,7 @@ function data() {
               .join("")
           : ""),
       "Журнал",
-      "До 200 записей в памяти. Снимки активных соединений собираются на этой вкладке каждые 4 секунды. Отключение стирает журнал.",
+      "Только название сервиса, без адресов. До 200 записей в памяти на 15 минут. Снимки активных соединений собираются на этой вкладке каждые 4 секунды. Отключение стирает журнал.",
     ) +
     (stats
       ? section(
@@ -364,7 +373,7 @@ function render() {
             "Экспериментально · требуются права администратора",
           ),
         "Подключение",
-        "Прокси действует для приложений с поддержкой настроек ОС. TUN меняет маршруты устройства и перехватывает DNS. Режимы взаимоисключающие. Для Brook и Juicity используйте прокси.",
+        "Прокси действует для приложений с поддержкой настроек ОС. TUN меняет маршруты устройства и перехватывает DNS. Режимы взаимоисключающие.",
       ) +
       section(
         field("Порт HTTP / SOCKS5", "port", "", state.port, "number") +
@@ -372,6 +381,15 @@ function render() {
           sw("IPv6", "ipv6", state.ipv6),
         "Локальный прокси",
         "Только 127.0.0.1. Перед сменой порта отключите системный режим.",
+      ) +
+      section(
+        sw(
+          "Обновлять подписки при запуске",
+          "onOpen",
+          state.onOpen,
+          "Отправляет запросы только добавленным провайдерам",
+        ),
+        "Подписки",
       ) +
       section(
         sw("Светлая тема", "theme", state.theme === "light") +
@@ -417,7 +435,9 @@ function render() {
                   v +
                     (i === 2
                       ? "<small>URL подписки или URL YAML-файла Clash</small>"
-                      : ""),
+                      : ["VLESS", "VMess", "Trojan"].includes(v)
+                        ? "<small>TCP, WS, gRPC, XHTTP</small>"
+                        : ""),
                   v === kind ? icon(10) : "",
                   "type:" + i,
                 ),
@@ -428,7 +448,7 @@ function render() {
     () =>
       '<img class="brand" src="logo.png" alt="NightRay">' +
       section(
-        row("NightRay", "0.2.0") +
+        row("NightRay", "0.3.0") +
           row("Mihomo", "1.19.36") +
           row("Лицензия", "GPL-3.0"),
         "",
@@ -436,7 +456,30 @@ function render() {
       ),
     () =>
       section(
+        action("Добавить модуль правил", "moduleAdd") +
+          (state.modules || [])
+            .map(
+              (m, i) =>
+                '<div class="row">' +
+                sw(
+                  esc(m.name),
+                  "moduleSwitch:" + m.id,
+                  m.enabled,
+                  m.list.length + " правил",
+                ) +
+                (i ? btn("moduleUp:" + m.id, "↑", "Выше") : "") +
+                btn("moduleRemove:" + m.id, "Удалить") +
+                "</div>",
+            )
+            .join(""),
+        "Модули",
+        "После сервисов действуют модули сверху вниз, затем локальные правила. Загружается только секция Rule. Скрипты и FINAL модулей не применяются.",
+      ) +
+      section(
         action("Импортировать .conf или список", "rules") +
+          (state.imported?.length || state.modules?.some((m) => m.enabled)
+            ? action("Экспортировать модули и локальные правила", "exportRules")
+            : "") +
           (state.imported?.length
             ? action("Удалить импортированные правила", "clearRules")
             : ""),
@@ -579,7 +622,9 @@ async function handle(value, on) {
   )
     return render();
   else if (a === "connect" && !current()) return go(4);
-  else if (["mode", "port", "theme", "ipv6", "other", "record"].includes(a)) {
+  else if (
+    ["mode", "port", "theme", "ipv6", "other", "record", "onOpen"].includes(a)
+  ) {
     await call("option", {
       key: a,
       value:
@@ -597,7 +642,60 @@ async function handle(value, on) {
   } else if (["switch", "uncustom"].includes(a)) await call(a, { name: id });
   else if (a === "custom") await call(a, { host: $("#domain").value });
   else if (a === "lookup") return call(a, { host: $("#host").value });
-  else if (a === "rules") {
+  else if (a === "moduleAdd") {
+    const { input } = await call("file");
+    if (!input) return;
+    await call("moduleAdd", { input });
+  } else if (a === "moduleRemove") {
+    if (
+      confirm("Удалить модуль и его правила? Будет сохранена копия для отката.")
+    )
+      await call(a, args);
+  } else if (a === "backup" || a === "restore") {
+    if (
+      a === "restore" &&
+      !confirm(
+        "После выбора и проверки копии профили и правила будут заменены. Текущее состояние сохранится для отката. Продолжить?",
+      )
+    )
+      return;
+    $("dialog").innerHTML =
+      "<h3>" +
+      (a === "backup" ? "Создать копию" : "Загрузить копию") +
+      "</h3>" +
+      field("Пароль", "pass1", "От 12 символов", "", "password") +
+      (a === "backup" ? field("Повторите", "pass2", "", "", "password") : "") +
+      action("Выбрать файл", "portable:" + a) +
+      action("Отмена", "close");
+    $("dialog").showModal();
+    $("#pass1").focus();
+    return;
+  } else if (a === "portable") {
+    const password = $("#pass1").value;
+    if (
+      password.length < 12 ||
+      ($("#pass2") && password !== $("#pass2").value)
+    ) {
+      alert(
+        "Пароль должен содержать минимум 12 символов. Проверьте совпадение полей.",
+      );
+      return;
+    }
+    $("dialog").close();
+    const r = await call(id, { password });
+    records = [];
+    stats = null;
+    if (!r.error) return go(2);
+  } else if (a === "rollback") {
+    if (
+      !confirm(
+        "Восстановить предыдущие профили и правила? Текущее состояние сохранится для обратного переключения.",
+      )
+    )
+      return;
+    await call(a);
+    return go(2);
+  } else if (a === "rules") {
     const { input } = await call("file");
     if (
       !input ||
@@ -693,7 +791,13 @@ document.onchange = (e) => {
   if (e.target.dataset.s && page !== 4)
     handle(e.target.dataset.s, e.target.checked);
 };
-call("view").then(render);
+call("view").then(async () => {
+  render();
+  if (state.onOpen && state.groups.some((g) => g.subscription)) {
+    await call("refresh");
+    render();
+  }
+});
 setInterval(async () => {
   if (!loading && state?.active && [0, 2, 3].includes(page)) {
     const hadTunnel = state.tun;

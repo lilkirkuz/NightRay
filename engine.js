@@ -30,7 +30,9 @@ function decide(state) {
     state.mode === "rules" ? state.other : state.mode === "proxy";
   const extra =
     state.mode === "rules"
-      ? (state.imported || []).map((r) => r.join(","))
+      ? require("./rules")
+          .ordered(state)
+          .map((r) => r.join(","))
       : [];
   return [
     ...(state.mode === "rules"
@@ -113,8 +115,6 @@ class Engine {
     const c = config(s);
     await free(s.port);
     if (this.egress) {
-      if (transports.external(c.proxies[0]))
-        throw Error("External adapter not eligible for TUN");
       c["interface-name"] = this.egress.name;
       c.dns = {
         enable: true,
@@ -130,10 +130,30 @@ class Engine {
     let adapter;
     if (transports.external(c.proxies[0])) {
       const port = await free();
+      // External clients connect only to loopback under TUN. This relay forces
+      // the remote hop onto the physical interface, outside all user rules.
+      let relay;
+      if (this.egress) {
+        const remote = c.proxies[0];
+        relay = await free();
+        if ([s.port, port].includes(relay)) throw Error();
+        const host = net.isIPv6(remote.server)
+          ? "[" + remote.server + "]"
+          : remote.server;
+        c.tunnels = [
+          {
+            network: ["tcp", "udp"],
+            address: "127.0.0.1:" + relay,
+            target: host + ":" + remote.port,
+            proxy: "Physical",
+          },
+        ];
+      }
       adapter = await transports.startAdapter(
         path.dirname(this.bin),
         c.proxies[0],
         port,
+        relay,
       );
       c.proxies = [
         {
@@ -144,6 +164,12 @@ class Engine {
           udp: c.proxies[0].udp ?? true,
         },
       ];
+      if (relay)
+        c.proxies.push({
+          name: "Physical",
+          type: "direct",
+          "interface-name": this.egress.name,
+        });
     }
     const child = spawn(this.bin, ["-d", this.dir, "-f", "-"], {
       stdio: ["pipe", "ignore", "ignore"],
