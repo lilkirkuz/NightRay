@@ -12,11 +12,34 @@ function parseRules(text) {
       continue;
     }
     if (section && section !== "[rule]") continue;
-    const [kind, key, action] = line
+    const [kind, key, action, flag] = line
       .split(",")
       .map((x) => x.trim().toUpperCase());
     if (kind === "FINAL" && ["PROXY", "DIRECT"].includes(key)) {
       other = key === "PROXY";
+      continue;
+    }
+    if (
+      ["IP-CIDR", "IP-CIDR6"].includes(kind) &&
+      ["PROXY", "DIRECT", "REJECT"].includes(action)
+    ) {
+      const parts = key.split("/"),
+        v = require("node:net").isIP(parts[0]);
+      if (
+        parts.length !== 2 ||
+        v !== (kind === "IP-CIDR" ? 4 : 6) ||
+        !/^\d{1,3}$/.test(parts[1]) ||
+        Number(parts[1]) > (v === 4 ? 32 : 128)
+      ) {
+        skipped++;
+        continue;
+      }
+      list.push([
+        kind,
+        parts[0].toLowerCase() + "/" + Number(parts[1]),
+        action === "PROXY" ? "NightRay" : action,
+        ...(flag === "NO-RESOLVE" ? ["no-resolve"] : []),
+      ]);
       continue;
     }
     if (

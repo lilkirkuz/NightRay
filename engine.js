@@ -1,6 +1,8 @@
 const { spawn } = require("node:child_process"),
   net = require("node:net"),
   { randomBytes } = require("node:crypto");
+const transports = require("./transports"),
+  path = require("node:path");
 const services = {
   YouTube:
     "youtube.com youtu.be youtube-nocookie.com googlevideo.com ytimg.com youtubei.googleapis.com youtube.googleapis.com yt3.ggpht.com",
@@ -42,6 +44,16 @@ function lookup(state, host) {
   for (const rule of decide(state)) {
     const [type, dest, via] = rule.split(",");
     if (type === "MATCH") return dest;
+    if (type === "IP-CIDR" || type === "IP-CIDR6") {
+      if (net.isIP(host) === (type === "IP-CIDR" ? 4 : 6)) {
+        const ranges = new net.BlockList(),
+          [address, bits] = dest.split("/"),
+          family = net.isIPv6(host) ? "ipv6" : "ipv4";
+        ranges.addSubnet(address, Number(bits), family);
+        if (ranges.check(host, family)) return via;
+      }
+      continue;
+    }
     if (
       type === "DOMAIN-KEYWORD"
         ? host.includes(dest)
@@ -100,15 +112,49 @@ class Engine {
   async start(s) {
     const c = config(s);
     await free(s.port);
+    if (this.egress) {
+      if (transports.external(c.proxies[0]))
+        throw Error("External adapter not eligible for TUN");
+      c["interface-name"] = this.egress.name;
+      c.dns = {
+        enable: true,
+        "enhanced-mode": "redir-host",
+        nameserver: this.egress.servers,
+        "proxy-server-nameserver": this.egress.servers,
+        ipv6: s.ipv6,
+      };
+    }
     const addr = "127.0.0.1:" + (await free());
     this.url = "http://" + addr;
     this.secret = randomBytes(32).toString("hex");
+    let adapter;
+    if (transports.external(c.proxies[0])) {
+      const port = await free();
+      adapter = await transports.startAdapter(
+        path.dirname(this.bin),
+        c.proxies[0],
+        port,
+      );
+      c.proxies = [
+        {
+          type: "socks5",
+          name: "NightRay",
+          server: "127.0.0.1",
+          port,
+          udp: c.proxies[0].udp ?? true,
+        },
+      ];
+    }
     const child = spawn(this.bin, ["-d", this.dir, "-f", "-"], {
       stdio: ["pipe", "ignore", "ignore"],
       windowsHide: true,
     });
     this.child = child;
+    adapter?.once("exit", () => {
+      if (this.child === child) child.kill();
+    });
     const clear = () => {
+      adapter?.kill();
       if (this.child === child) this.child = null;
     };
     child.on("error", clear);

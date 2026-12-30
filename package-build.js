@@ -96,6 +96,36 @@ async function build() {
         : require("node:zlib").gunzipSync(archive),
       { mode: 0o755 },
     );
+    const helpers = ["tunnel", "brook", "juicity"].map((name) => {
+      const file = path.resolve(
+        path.dirname(bin),
+        "nr-" + name + (win ? ".exe" : ""),
+      );
+      exec(
+        "go",
+        [
+          "build",
+          "-mod=readonly",
+          "-buildvcs=false",
+          "-trimpath",
+          "-ldflags=-s -w",
+          ...(name === "tunnel" ? ["-tags", "with_gvisor"] : []),
+          "-o",
+          file,
+          ".",
+        ],
+        {
+          cwd: path.resolve("native", name),
+          env: {
+            ...process.env,
+            GOOS: win ? "windows" : "darwin",
+            GOARCH: arch === "x64" ? "amd64" : "arm64",
+            CGO_ENABLED: "0",
+          },
+        },
+      );
+      return file;
+    });
     if (process.argv.includes("--core")) continue;
     const zip = "electron-v" + version + "-" + target + ".zip";
     artifact(
@@ -107,7 +137,7 @@ async function build() {
     const [dir] = await packager({
       dir: ".",
       name: "NightRay",
-      out: "dist",
+      out: "dist/" + require("./package.json").version,
       overwrite: true,
       platform,
       arch,
@@ -118,13 +148,15 @@ async function build() {
       icon: win ? undefined : "build/NightRay.icns",
       extraResource: [
         bin,
-        ...(win ? [] : ["build/proxy-helper"]),
+        ...helpers,
+        "native/AGPL-3.0.txt",
+        ...(win ? ["native/Wintun-LICENSE.txt"] : ["build/proxy-helper"]),
         "LICENSE",
         "README.md",
       ],
       ignore: (file) =>
         !!file &&
-        !/^\/(node_modules(\/|$)|(package\.json|system\.js|rules\.js|engine\.js|main\.js|preload\.js|profiles\.js|index\.html|style\.css|ui\.js|logo\.png)$)/.test(
+        !/^\/(node_modules(\/|$)|(package\.json|system\.js|tunnel\.js|transports\.js|rules\.js|engine\.js|main\.js|preload\.js|profiles\.js|index\.html|style\.css|ui\.js|logo\.png)$)/.test(
           file,
         ),
     });

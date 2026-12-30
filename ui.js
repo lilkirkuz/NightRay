@@ -41,6 +41,7 @@ let state,
   order = false,
   selected,
   stats,
+  records = [],
   toast,
   loading = false,
   draft = {},
@@ -90,10 +91,11 @@ const schemes = [
   "hysteria2",
   "anytls",
   "tuic",
-  "",
+  "juicity",
   "ssh",
   "wg",
   "snell",
+  "brook",
 ];
 const btn = (action, content, title = "", cls = "") =>
   `<button class="${cls}" data-a="${esc(action)}" title="${esc(title)}">${content}</button>`;
@@ -119,6 +121,16 @@ const current = () =>
   state.groups.find((g) => g.id === state.group)?.nodes[state.index];
 const back = () =>
   page === 8 ? 4 : [7, 10].includes(page) ? 1 : page === 9 ? 3 : 0;
+function quotaLabel(q) {
+  if (!q) return "";
+  const gb = (n) => (n / 1073741824).toFixed(1) + " ГБ";
+  const s = [];
+  if (q.total)
+    s.push(gb((q.upload || 0) + (q.download || 0)) + " из " + gb(q.total));
+  if (q.expire && q.expire < 10000000000)
+    s.push("до " + new Date(1000 * q.expire).toLocaleDateString());
+  return s.length ? " · " + s.join(" · ") : "";
+}
 function home() {
   const node = current();
   const bar =
@@ -126,7 +138,13 @@ function home() {
       state.active ? esc(node?.name) : "Не подключено",
       "connect",
       state.active,
-      state.active ? "Локальный прокси · 127.0.0.1:" + state.port : "",
+      state.active
+        ? state.tun
+          ? "Системный туннель · TUN"
+          : state.system
+            ? "Системный прокси"
+            : "Локальный прокси · 127.0.0.1:" + state.port
+        : "",
     ) +
     link("Маршрутизация", "p5", modes[state.mode]) +
     row("Тест подключения", '<span class="blue">TCP</span>', "test");
@@ -135,7 +153,12 @@ function home() {
     section(
       bar,
       "",
-      "Для приложений с прокси HTTP или SOCKS5 на 127.0.0.1:" + state.port,
+      state.tun
+        ? "TUN активен. Выключение остановит туннель и локальное подключение."
+        : state.system
+          ? "Системный прокси активен."
+          : "Для приложений с прокси HTTP или SOCKS5 на 127.0.0.1:" +
+            state.port,
     ) +
     section(
       state.groups
@@ -144,7 +167,7 @@ function home() {
           const entries = g.nodes.map((p, i) => ({ ...p, i }));
           if (order) entries.sort((a, b) => a.name.localeCompare(b.name));
           return (
-            `<div class="row">${btn("fold:" + g.id, `<i>${hide ? "›" : "⌄"}</i><span>${esc(g.name)}<small>${g.nodes.length} серверов${g.updated ? " · " + new Date(g.updated).toLocaleString() : ""}${g.skipped ? " · пропущено " + g.skipped : ""}</small></span>`, "", "grow")}${g.subscription ? btn("refresh:" + g.id, icon(7), "Обновить") : ""}${btn("remove:" + g.id, "Удалить")}</div>` +
+            `<div class="row">${btn("fold:" + g.id, `<i>${hide ? "›" : "⌄"}</i><span>${esc(g.name)}<small>${g.nodes.length} серверов${quotaLabel(g.quota)}${g.updated ? " · " + new Date(g.updated).toLocaleString() : ""}${g.skipped ? " · пропущено " + g.skipped : ""}</small></span>`, "", "grow")}${g.subscription ? btn("refresh:" + g.id, icon(7), "Обновить") : ""}${btn("remove:" + g.id, "Удалить")}</div>` +
             (hide
               ? ""
               : entries
@@ -212,7 +235,7 @@ function form() {
   ].includes(kind);
   const input = subscription
     ? field("URL", "url", "https://…", draft.url, "password") +
-      field("User Agent", "agent", "NightRay/0.1 Clash.Meta", draft.agent) +
+      field("User Agent", "agent", "NightRay/0.2 Clash.Meta", draft.agent) +
       field("Фильтр", "filter", "Часть названия", draft.filter) +
       field("Максимальный", "limit", "Без ограничения", draft.limit, "number") +
       sw("UDP-переадресация", "udp", draft.udp ?? true) +
@@ -261,6 +284,29 @@ function data() {
       stats ? "С начала текущего сеанса прокси" : "Прокси выключен",
     ) +
     section(action("Экспортировать серверы", "export"), "Серверы") +
+    section(
+      sw("Запоминать подключения", "record", state.record) +
+        (state.record
+          ? action("Очистить журнал", "clearHistory") +
+            records
+              .map((r) =>
+                row(
+                  esc(r.host) +
+                    "<small>" +
+                    esc(
+                      [r.network, r.ip, new Date(r.start).toLocaleTimeString()]
+                        .filter(Boolean)
+                        .join(" · "),
+                    ) +
+                    "</small>",
+                  esc(r.via),
+                ),
+              )
+              .join("")
+          : ""),
+      "Журнал",
+      "До 200 записей в памяти. Снимки активных соединений собираются на этой вкладке каждые 4 секунды. Отключение стирает журнал.",
+    ) +
     (stats
       ? section(
           stats.items
@@ -310,9 +356,15 @@ function render() {
     data,
     () =>
       section(
-        sw("Системный прокси", "system", state.system),
+        sw("Системный прокси", "system", state.system) +
+          sw(
+            "Системный туннель (TUN)",
+            "tun",
+            state.tun,
+            "Экспериментально · требуются права администратора",
+          ),
         "Подключение",
-        "Применяет HTTP и HTTPS для приложений, использующих прокси ОС. Включение запускает выбранный сервер. При отключении восстанавливаются прежние параметры.",
+        "Прокси действует для приложений с поддержкой настроек ОС. TUN меняет маршруты устройства и перехватывает DNS. Режимы взаимоисключающие. Для Brook и Juicity используйте прокси.",
       ) +
       section(
         field("Порт HTTP / SOCKS5", "port", "", state.port, "number") +
@@ -350,17 +402,17 @@ function render() {
       ),
     () =>
       section(
-        field("Домен", "host", "music.yandex.ru") +
+        field("Домен или IP", "host", "music.yandex.ru") +
           action("Проверить маршрут", "lookup"),
         "",
-        "Проверка правил без сетевого запроса.",
+        "Без DNS-запроса. Для проверки IP-подсети введите адрес IPv4 или IPv6.",
       ),
     () =>
       section(
         types
           .map((v, i) =>
-            ["Lua", "Juicity", "Brook"].includes(v)
-              ? row(v, "<small>Недоступно</small>")
+            v === "Lua"
+              ? row(v, "<small>Скрипты отключены</small>")
               : row(
                   v +
                     (i === 2
@@ -376,7 +428,7 @@ function render() {
     () =>
       '<img class="brand" src="logo.png" alt="NightRay">' +
       section(
-        row("NightRay", "0.1.0") +
+        row("NightRay", "0.2.0") +
           row("Mihomo", "1.19.36") +
           row("Лицензия", "GPL-3.0"),
         "",
@@ -443,7 +495,11 @@ async function call(a, args) {
   }
 }
 async function go(n) {
-  if (n === 2) stats = (await call("stats")).stats;
+  if (n === 2) {
+    const result = await call("stats");
+    stats = result.stats;
+    records = result.history || [];
+  }
   if (n !== 4 && n !== 8) draft = {};
   if (n === 4 && page !== 8) {
     kind = "Subscribe";
@@ -507,6 +563,14 @@ async function handle(value, on) {
     draft = {};
     return go(0);
   } else if (
+    a === "tun" &&
+    on &&
+    !confirm(
+      "Включить TUN? Это изменит системные маршруты и DNS до отключения. Отключите другие VPN перед запуском. ОС запросит права администратора.",
+    )
+  )
+    return render();
+  else if (
     a === "system" &&
     on &&
     !confirm(
@@ -515,7 +579,7 @@ async function handle(value, on) {
   )
     return render();
   else if (a === "connect" && !current()) return go(4);
-  else if (["mode", "port", "theme", "ipv6", "other"].includes(a)) {
+  else if (["mode", "port", "theme", "ipv6", "other", "record"].includes(a)) {
     await call("option", {
       key: a,
       value:
@@ -592,6 +656,11 @@ async function handle(value, on) {
     $("dialog").close();
     $("dialog").innerHTML = "";
     return;
+  } else if (a === "clearHistory") {
+    await call(a);
+    records = [];
+    render();
+    return;
   } else if (a === "disconnectAll") {
     await call(a);
     return go(2);
@@ -626,9 +695,11 @@ document.onchange = (e) => {
 };
 call("view").then(render);
 setInterval(async () => {
-  if (!loading && state?.active && [0, 2].includes(page)) {
+  if (!loading && state?.active && [0, 2, 3].includes(page)) {
+    const hadTunnel = state.tun;
     const r = await call(page === 2 ? "stats" : "view");
     stats = r.stats;
-    if (page === 2 || !state.active) render();
+    records = r.history || [];
+    if (page === 2 || !state.active || hadTunnel !== state.tun) render();
   }
 }, 4000);

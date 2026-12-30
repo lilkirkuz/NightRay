@@ -10,4 +10,15 @@ Object.assign(safeStorage, {
 require("../system").SystemProxy.prototype.enable = () => {
   throw Error("Disabled in test");
 };
+// Testing must never invoke an OS authorization prompt or modify real routes.
+const bridge = require("../tunnel");
+bridge.egress = async () => ({ name: "lo0", servers: ["192.0.2.1"] });
+bridge.Tunnel = class {
+  async start() {
+    this.active = true;
+  }
+  async stop() {
+    this.active = false;
+  }
+};
 require("../main");

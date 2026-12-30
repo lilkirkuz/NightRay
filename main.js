@@ -22,7 +22,50 @@ if (!app.requestSingleInstanceLock()) {
   return;
 }
 const { SystemProxy } = require("./system");
-let system;
+const { Tunnel, egress } = require("./tunnel");
+const { external } = require("./transports");
+let system, tunnel;
+let history = [];
+async function shutdown() {
+  try {
+    await tunnel.stop();
+  } finally {
+    core.egress = null;
+    try {
+      system.restore();
+    } finally {
+      await core.stop();
+    }
+  }
+}
+async function switchTunnel(s) {
+  if (tunnel.active) {
+    await shutdown();
+    return {};
+  }
+  if (system.active) return { error: "Сначала отключите системный прокси." };
+  const selected = group(s)?.nodes[s.index];
+  if (!selected) return { error: "Сначала выберите сервер." };
+  if (external(selected))
+    return {
+      error:
+        "Brook и Juicity работают в локальном и системном прокси. Для TUN выберите другой тип.",
+    };
+  const previous = !!core.child;
+  const route = await egress();
+  if (previous) await core.stop();
+  core.egress = route;
+  try {
+    await core.start(s);
+    await tunnel.start(s.port, route.servers[0]);
+    if (!core.child || !tunnel.active) throw Error();
+    return {};
+  } catch (error) {
+    await shutdown();
+    if (previous) await core.start(s);
+    throw error;
+  }
+}
 let state = {
     groups: [],
     enabled: { YouTube: true },
@@ -43,11 +86,13 @@ const view = () => ({
   ...state,
   services: { ...services, ...state.custom },
   system: system.active,
+  tun: tunnel.active,
   active: !!core.child,
   groups: state.groups.map((g) => ({
     id: g.id,
     name: g.name,
     subscription: !!g.url,
+    quota: g.quota,
     updated: g.updated,
     skipped: g.skipped,
     nodes: g.nodes.map((p) => ({
@@ -99,7 +144,10 @@ async function run(action, a = {}) {
   switch (action) {
     case "view":
       return {};
+    case "tun":
+      return switchTunnel(s);
     case "system":
+      if (tunnel.active) return { error: "Сначала отключите TUN." };
       if (system.active) system.restore();
       else {
         const running = !!core.child;
@@ -113,9 +161,8 @@ async function run(action, a = {}) {
       }
       return {};
     case "connect":
-      if (core.child || system.active) {
-        system.restore();
-        await core.stop();
+      if (core.child || system.active || tunnel.active) {
+        await shutdown();
       } else await core.start(s);
       return {};
     case "test":
@@ -138,12 +185,31 @@ async function run(action, a = {}) {
           DIRECT: "Напрямую",
           NightRay: "Через прокси",
           REJECT: "Блокировать",
-        }[lookup(s, domain(a.host))],
+        }[lookup(s, net.isIP(a.host) ? a.host : domain(a.host))],
       };
+    case "clearHistory":
+      history = [];
+      return {};
     case "stats": {
-      if (!core.child) return { stats: null };
+      if (!core.child) return { stats: null, history };
       const d = await core.api("/connections");
+      if (s.record) {
+        const ids = new Set(history.map((x) => x.id));
+        for (const c of d.connections || [])
+          if (!ids.has(c.id))
+            history.unshift({
+              id: c.id,
+              host: c.metadata.host || c.metadata.destinationIP,
+              ip: c.metadata.destinationIP,
+              network: c.metadata.network,
+              via: c.chains.join(" → "),
+              start: c.start,
+            });
+        history = history.slice(0, 200);
+      }
+
       return {
+        history,
         stats: {
           up: d.uploadTotal,
           down: d.downloadTotal,
@@ -166,15 +232,16 @@ async function run(action, a = {}) {
       s.group = g.id;
       break;
     case "option":
-      if (!["other", "ipv6", "port", "mode", "theme"].includes(a.key))
+      if (!["other", "ipv6", "port", "mode", "theme", "record"].includes(a.key))
         throw Error();
-      if (a.key === "port" && system.active)
+      if (a.key === "port" && (system.active || tunnel.active))
         return { error: "Сначала отключите системный прокси." };
       if (
         a.key === "port" &&
         (!Number.isInteger(a.value) || a.value < 1024 || a.value > 65535)
       )
         throw Error();
+      if (a.key === "record" && !a.value) history = [];
       s[a.key] = a.value;
       break;
     case "switch":
@@ -298,8 +365,7 @@ async function run(action, a = {}) {
       }
       if (!p || !g.nodes.length) s.groups = s.groups.filter((x) => x !== g);
       if (s.group === g.id && (!p || a.i === state.index)) {
-        system.restore();
-        await core.stop();
+        await shutdown();
         s.group = s.groups[0]?.id;
         s.index = 0;
       }
@@ -307,6 +373,8 @@ async function run(action, a = {}) {
     default:
       throw Error();
   }
+  if (tunnel.active && external(group(s)?.nodes[s.index]))
+    return { error: "Перед выбором Brook или Juicity отключите TUN." };
   const restart =
     core.child && JSON.stringify(config(state)) !== JSON.stringify(config(s));
   try {
@@ -342,6 +410,7 @@ app.whenReady().then(async () => {
   const base = app.isPackaged
     ? process.resourcesPath
     : path.join(__dirname, "build");
+  tunnel = new Tunnel(base);
   system = new SystemProxy(dir, base);
   system.codec = safeStorage;
   if (system.active) {
@@ -366,6 +435,18 @@ app.whenReady().then(async () => {
     ]),
   );
   setInterval(() => {
+    if (!quitting && !busy && core.egress && (!core.child || !tunnel.active)) {
+      busy = true;
+      shutdown()
+        .catch(() => {})
+        .finally(() => {
+          busy = false;
+        });
+      dialog.showErrorBox(
+        "NightRay",
+        "Связь с TUN потеряна. Проверьте сетевое подключение.",
+      );
+    }
     if (!busy && !core.child && system.active && !system.failed) {
       try {
         system.restore();
@@ -402,6 +483,7 @@ app.whenReady().then(async () => {
         state: view(),
         error:
           {
+            tun: "Не удалось включить или подтвердить отключение TUN. Проверьте права, наличие другого VPN и физический интерфейс с IPv4 DNS.",
             system:
               "Не удалось изменить системный прокси. Проверьте текущий прокси, PAC и разрешения ОС.",
             connect: "Не удалось запустить прокси. Проверьте сервер и порт.",
@@ -417,7 +499,23 @@ app.whenReady().then(async () => {
   });
   await win.loadFile(path.join(__dirname, "index.html"));
 });
-app.on("before-quit", () => {
+let quitting = false;
+app.on("before-quit", (event) => {
+  if (tunnel?.active || tunnel?.pending) {
+    event.preventDefault();
+    if (!quitting) {
+      quitting = true;
+      shutdown()
+        .catch(() =>
+          dialog.showErrorBox(
+            "NightRay",
+            "Отключение TUN не подтверждено. Проверьте сеть.",
+          ),
+        )
+        .finally(() => app.quit());
+    }
+    return;
+  }
   try {
     system?.restore();
   } catch {

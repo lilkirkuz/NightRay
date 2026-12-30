@@ -1,5 +1,6 @@
 const YAML = require("yaml");
 const { randomUUID } = require("node:crypto");
+const transports = require("./transports");
 const aliases = {
   socks: "socks5",
   socks5h: "socks5",
@@ -15,7 +16,7 @@ const aliases = {
   wg: "wireguard",
 };
 const allowed =
-  "http socks5 ss ssr vmess vless trojan hysteria hysteria2 anytls tuic ssh wireguard snell gost-relay naive mieru shadowquic masque trusttunnel".split(
+  "brook juicity http socks5 ss ssr vmess vless trojan hysteria hysteria2 anytls tuic ssh wireguard snell gost-relay naive mieru shadowquic masque trusttunnel".split(
     " ",
   );
 const decode = (s) => Buffer.from(s, "base64url").toString();
@@ -36,8 +37,9 @@ function clean(p) {
       p.port <= 65535,
   );
   // Never pass process settings, local file references or routing overrides from a subscription.
+  if (transports.external(p)) transports.validate(p);
   const keys =
-    "type server port username password uuid alterId cipher tls sni servername client-fingerprint reality-opts alpn network grpc-opts ws-opts h2-opts http-opts flow packet-encoding udp tfo obfs obfs-param protocol protocol-param auth-str auth up down obfs-password token congestion-controller ip ipv6 private-key public-key pre-shared-key mtu reserved dns version psk obfs-opts plugin plugin-opts ws mux fingerprint udp-over-tcp encryption".split(
+    "type server port endpoint congestion pin username password uuid alterId cipher tls sni servername client-fingerprint reality-opts alpn network grpc-opts ws-opts h2-opts http-opts flow packet-encoding udp tfo obfs obfs-param protocol protocol-param auth-str auth up down obfs-password token congestion-controller ip ipv6 private-key public-key pre-shared-key mtu reserved dns version psk obfs-opts plugin plugin-opts ws mux fingerprint udp-over-tcp encryption".split(
       " ",
     );
   const out = Object.fromEntries(
@@ -67,6 +69,8 @@ function clean(p) {
 }
 function line(raw) {
   const scheme = raw.split(":")[0].toLowerCase();
+  if (scheme === "brook" || scheme === "juicity")
+    return clean(transports.parseLink(raw));
   const body = raw.slice(scheme.length + 3).split(/[?#]/)[0];
   if (scheme === "ssr") {
     const [base, params] = decode(body).split("/?"),
@@ -300,7 +304,7 @@ async function update(source, request = fetch) {
   const r = await request(url, {
     signal: AbortSignal.timeout(15000),
     redirect: "error",
-    headers: { "User-Agent": agent || "NightRay/0.1 Clash.Meta" },
+    headers: { "User-Agent": agent || "NightRay/0.2 Clash.Meta" },
   });
   check(r.ok);
   const chunks = [];
@@ -311,6 +315,15 @@ async function update(source, request = fetch) {
     chunks.push(b);
   }
   const data = parse(Buffer.concat(chunks).toString());
+  const quota = {};
+  for (const item of (r.headers?.get("subscription-userinfo") || "").split(
+    ";",
+  )) {
+    const m = item
+      .trim()
+      .match(/^(upload|download|total|expire)\s*=\s*(\d{1,15})$/i);
+    if (m) quota[m[1].toLowerCase()] = Number(m[2]);
+  }
   if (filter)
     data.nodes = data.nodes.filter((n) =>
       n.name.toLowerCase().includes(filter.toLowerCase()),
@@ -322,6 +335,7 @@ async function update(source, request = fetch) {
     url,
     id: source.id || randomUUID(),
     ...data,
+    quota,
     updated: Date.now(),
   };
 }

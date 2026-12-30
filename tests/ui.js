@@ -47,6 +47,16 @@ async function check() {
       await page.locator('[data-s="connect"]').click();
       await page.getByText("Не подключено").waitFor();
       await click("p3");
+      await page.screenshot({ path: "build/tun-settings.png" });
+      page.once("dialog", (d) => d.accept());
+      await page.locator('[data-s="tun"]').click();
+      await page.waitForSelector('body:not(.busy) [data-s="tun"]:checked');
+      await click("p0");
+      await page.getByText(/Системный туннель · TUN/).waitFor();
+      await page.locator('[data-s="connect"]').click();
+      await page.getByText("Не подключено").waitFor();
+      await click("p3");
+      assert.equal(await page.locator('[data-s="tun"]').isChecked(), false);
       await page.setViewportSize({ width: 500, height: 670 });
       await page.screenshot({ path: "build/settings.png" });
     } finally {
