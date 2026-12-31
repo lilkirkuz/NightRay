@@ -6,3 +6,7 @@ contextBridge.exposeInMainWorld("request", (action, args) =>
 contextBridge.exposeInMainWorld("onSubscriptionUpdate", (listener) =>
   ipcRenderer.on("subscription-update", () => listener()),
 );
+
+contextBridge.exposeInMainWorld("releaseRequest", (action) =>
+  ipcRenderer.invoke("release", action),
+);

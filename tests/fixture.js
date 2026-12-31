@@ -41,9 +41,56 @@ dialog.showOpenDialog = async (_, opts) => ({
 // No provider traffic in UI tests. Only the local core API and a synthetic response.
 globalThis.subscriptionFlags = [];
 globalThis.allowSubscription = false;
+const releases = process.argv.includes("--release-fixture");
+if (releases) {
+  globalThis.releaseCalls = [];
+  app.setPath("downloads", app.getPath("userData"));
+  require("electron").shell.showItemInFolder = (file) => {
+    if (
+      file.startsWith(app.getPath("userData") + path.sep) &&
+      require("node:fs").readFileSync(file, "utf8") === "demo"
+    )
+      globalThis.releaseCalls.push("show");
+  };
+}
 const nativeFetch = globalThis.fetch;
 globalThis.fetch = async (url, options) => {
   const u = new URL(url);
+  if (releases) {
+    const target = process.platform + "-" + process.arch;
+    const name =
+      "NightRay-" + target + (process.platform === "win32" ? ".msi" : ".pkg");
+    const link =
+      "https://github.com/lilkirkuz/NightRay/releases/download/v0.9.0/" + name;
+    if (u.origin === "https://api.github.com") {
+      globalThis.releaseCalls.push("check");
+      return Response.json([
+        {
+          tag_name: "v0.9.0",
+          draft: false,
+          prerelease: true,
+          assets: [
+            {
+              name,
+              size: 4,
+              state: "uploaded",
+              browser_download_url: link,
+              digest:
+                "sha256:" +
+                require("node:crypto")
+                  .createHash("sha256")
+                  .update("demo")
+                  .digest("hex"),
+            },
+          ],
+        },
+      ]);
+    }
+    if (u.href === link) {
+      globalThis.releaseCalls.push("download");
+      return new Response("demo");
+    }
+  }
   if (u.origin === "https://example.invalid") {
     globalThis.subscriptionFlags.push(!!options.headers["x-hwid"]);
     return new Response(

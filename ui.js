@@ -131,6 +131,53 @@ function quotaLabel(q) {
     s.push("до " + new Date(1000 * q.expire).toLocaleDateString());
   return s.length ? " · " + s.join(" · ") : "";
 }
+let release = { status: "checking" };
+function releasePanel() {
+  const labels = {
+    checking: "Проверяем GitHub…",
+    current: "Установлена последняя версия",
+    error: "Проверка или загрузка не удалась",
+    busy: "Дождитесь завершения",
+    saving: "Загружаем и проверяем файл…",
+    saved: "SHA-256 совпадает. Откройте установщик в папке загрузок.",
+    available:
+      "Доступна версия " +
+      release.version +
+      (release.preview ? " · предварительная" : ""),
+  };
+  return section(
+    row(
+      '<span id="releaseState" role="status">' +
+        labels[release.status] +
+        "</span>",
+    ) +
+      (release.status === "available"
+        ? action("Скачать установщик", "releaseDownload")
+        : "") +
+      (["checking", "saving"].includes(release.status)
+        ? ""
+        : action("Проверить обновления", "releaseCheck")),
+    "GitHub Releases",
+    "При запуске проверяем доступные версии, включая предварительные. Установщик запускаете вы. Перед установкой отключите NightRay и сохраните резервную копию.",
+  );
+}
+async function checkRelease(download = false) {
+  if (release.status === "saving") return;
+  release = { status: download ? "saving" : "checking" };
+  if (page === 9) render();
+  try {
+    release = await window.releaseRequest(download ? "download" : "check");
+  } catch {
+    release = { status: "error" };
+  }
+  if (page === 9 || (page === 0 && release.status === "available")) render();
+  if (download && page !== 9)
+    msg(
+      release.status === "saved"
+        ? "Файл проверен и сохранён"
+        : "Загрузка не удалась",
+    );
+}
 function home() {
   const node = current();
   const bar =
@@ -155,6 +202,9 @@ function home() {
     row("Проверить порт", '<span class="blue">TCP</span>', "test");
   const tools = `<span class="grow">Группа прокси</span>${btn("paste", icon(11), "Вставить")}${btn("refresh", icon(7), "Обновить подписки")}${btn("sort", icon(9), "Сортировать")}`;
   return (
+    (release.status === "available"
+      ? section(link("Доступна версия " + release.version, "p9", "Обновить"))
+      : "") +
     section(
       bar +
         ((state.active || state.notice) && !state.system && !state.tun && node
@@ -275,7 +325,7 @@ function form() {
   const input = subscription
     ? field("URL", "url", "https://…", draft.url, "password") +
       subscriptionFields(draft) +
-      field("User Agent", "agent", "NightRay/0.7.0", draft.agent) +
+      field("User Agent", "agent", "NightRay/0.8.0", draft.agent) +
       sw("UDP-переадресация", "udp", draft.udp ?? true) +
       sw("Быстрое открытие TCP", "tfo", draft.tfo)
     : `<div class="row"><textarea autocomplete="off" spellcheck="false" id="input" placeholder="${schemes[types.indexOf(kind)] ? schemes[types.indexOf(kind)] + "://…" : "Ссылки, Base64, Clash YAML или WireGuard"}">${esc(draft.input)}</textarea></div>`;
@@ -456,7 +506,7 @@ function render() {
       ) +
       section(
         sw("Светлая тема", "theme", state.theme === "light") +
-          link("О программе", "p9"),
+          link("О программе и обновления", "p9"),
         "Оформление",
       ),
     form,
@@ -512,12 +562,13 @@ function render() {
     () =>
       '<img class="brand" src="logo.png" alt="NightRay">' +
       section(
-        row("NightRay", "0.7.0") +
+        row("NightRay", "0.8.0") +
           row("Mihomo", "1.19.36") +
           row("Лицензия", "GPL-3.0"),
         "",
         "Независимый клиент. Данные профилей защищены системным хранилищем ключей.",
-      ),
+      ) +
+      releasePanel(),
     () =>
       section(
         action("Сценарий сервисов", "scenario") +
@@ -635,6 +686,8 @@ async function handle(value, on) {
     if (page === 4) draft = collect();
     return go(+a.slice(1));
   }
+  if (a === "releaseCheck" || a === "releaseDownload")
+    return checkRelease(a === "releaseDownload");
   if (a === "type") {
     kind = types[id];
     return go(4);
@@ -999,6 +1052,7 @@ document.onchange = (e) => {
 };
 call("view").then(async () => {
   render();
+  checkRelease();
   if (state?.onOpen && state.groups.some((g) => g.subscription)) {
     await call("refresh", { kind: "open" });
     render();

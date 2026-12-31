@@ -136,28 +136,33 @@ class Engine {
       const port = await free();
       // External clients connect only to loopback under TUN. This relay forces
       // the remote hop onto the physical interface, outside all user rules.
-      let relay;
+      let relay, downRelay;
       if (this.egress) {
         const remote = c.proxies[0];
-        relay = await free();
-        if ([s.port, port].includes(relay)) throw Error();
-        const host = net.isIPv6(remote.server)
-          ? "[" + remote.server + "]"
-          : remote.server;
-        c.tunnels = [
-          {
+        c.tunnels = [];
+        async function addRelay(host, remotePort) {
+          const listen = await free();
+          if ([s.port, port, relay, +addr.split(":")[1]].includes(listen))
+            throw Error();
+          c.tunnels.push({
             network: ["tcp", "udp"],
-            address: "127.0.0.1:" + relay,
-            target: host + ":" + remote.port,
+            address: "127.0.0.1:" + listen,
+            target:
+              (net.isIPv6(host) ? "[" + host + "]" : host) + ":" + remotePort,
             proxy: "Physical",
-          },
-        ];
+          });
+          return listen;
+        }
+        relay = await addRelay(remote.server, remote.port);
+        const down = remote["xhttp-opts"]?.downloadSettings;
+        if (down) downRelay = await addRelay(down.address, down.port);
       }
       adapter = await transports.startAdapter(
         path.dirname(this.bin),
         c.proxies[0],
         port,
         relay,
+        downRelay,
       );
       c.proxies = [
         {

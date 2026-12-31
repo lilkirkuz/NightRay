@@ -938,6 +938,7 @@ app.whenReady().then(async () => {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
+  require("./updates").register(require("electron"), win);
   ipcMain.handle("request", async (e, action, args) => {
     if (quitting || e.senderFrame !== win.webContents.mainFrame || busy)
       return { error: "Дождитесь завершения операции" };

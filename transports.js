@@ -87,8 +87,9 @@ function validate(p) {
   )
     throw Error();
 }
-function options(p, port, relay) {
-  if (p.network === "xhttp") return require("./xhttp").xray(p, port, relay);
+function options(p, port, relay, downRelay) {
+  if (p.network === "xhttp")
+    return require("./xhttp").xray(p, port, relay, downRelay);
   const local = relay ? "127.0.0.1:" + relay : null;
   validate(p);
   if (p.type === "juicity")
@@ -124,9 +125,9 @@ function options(p, port, relay) {
       }),
   };
 }
-async function startAdapter(dir, p, port, relay) {
+async function startAdapter(dir, p, port, relay, downRelay) {
   if (!external(p)) throw Error();
-  const data = options(p, port, relay),
+  const data = options(p, port, relay, downRelay),
     xhttp = p.network === "xhttp";
   const bin = path.join(
     dir,

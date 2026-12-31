@@ -186,7 +186,7 @@ async function build() {
       ],
       ignore: (file) =>
         !!file &&
-        !/^\/(node_modules(\/|$)|(package\.json|path-test\.js|subscription\.js|health\.js|preferences\.js|scenario\.js|portable\.js|xhttp\.js|system\.js|tunnel\.js|transports\.js|rules\.js|engine\.js|main\.js|preload\.js|profiles\.js|index\.html|style\.css|ui\.js|logo\.png)$)/.test(
+        !/^\/(node_modules(\/|$)|(package\.json|updates\.js|path-test\.js|subscription\.js|health\.js|preferences\.js|scenario\.js|portable\.js|xhttp\.js|system\.js|tunnel\.js|transports\.js|rules\.js|engine\.js|main\.js|preload\.js|profiles\.js|index\.html|style\.css|ui\.js|logo\.png)$)/.test(
           file,
         ),
     });

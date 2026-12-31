@@ -69,3 +69,13 @@
 | [Руководство сообщества Shadowrocket](https://github.com/LOWERTOP/Shadowrocket/wiki), раздел 连通性测试 | Ручной HEAD по URL через выбранный сервер, отдельный TCP-тест порта | Нет ICMP, массовой проверки и автоматического выбора по задержке |
 | [Параметры проверок Mihomo](https://wiki.metacubex.one/en/config/proxy-providers/) | URL, таймаут и ожидаемый статус. Собственный разовый запрос через локальный CONNECT, редиректы запрещены. На стенде проверены 204, 302, ошибка узла и таймаут | Фоновые health-check не включаются. Реальный внешний HTTPS не проверялся |
 | [Контракт Xray](https://github.com/XTLS/Xray-core/blob/v26.12.22/infra/conf/transport_method.go), [описание XHTTP](https://github.com/XTLS/Xray-core/discussions/4113) | Подмножество headers и xmux, проверка конфигурации Xray, локальный VLESS packet-up с этими настройками, импорт URI и редактирование с экспортом YAML | Не измерялась частота переиспользования соединений. downloadSettings, произвольные заголовки и графы провайдера отклоняются |
+
+## Изменения 0.8.0
+
+| Функция | Проверено | Не подтверждено |
+| --- | --- | --- |
+| [XHTTP downloadSettings](https://github.com/XTLS/Xray-core/discussions/4113) | Два порта на стенде VLESS packet-up, обратный трафик через второй порт. Повтор с двумя локальными ретрансляторами на lo0. Разбор URI, правка и экспорт YAML. Xray -test для TLS и REALITY | Внешние провайдеры, реальные TLS и REALITY второго канала, физическая сеть и нативный TUN |
+| [Дополнительные параметры Xray](https://github.com/XTLS/Xray-core/blob/v26.12.22/infra/conf/transport_method.go) | noSSEHeader, scMaxEachPostBytes, scMinPostsIntervalMs, scMaxBufferedPosts передаются ядру | Влияние каждого параметра на производительность не измерялось |
+| [Проверка GitHub Releases](https://docs.github.com/en/rest/releases/releases) | Проверка при старте и вручную, уведомление, проверка SHA-256, отказ при порче или постороннем редиректе. PKG 0.7.0 совпал с локальным файлом | Автоматическая замена и запуск файлов не выполняются. Нет доверенной подписи издателя |
+
+Остаются ограничения предыдущих разделов по Lua, исполняемым модулям, системному перехвату HTTPS, расширениям ОС, iCloud, Apple TV, ICMP и автоматическому выбору по задержке. Полная совместимость не подтверждена.

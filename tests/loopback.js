@@ -11,7 +11,7 @@ const { parse } = require("../profiles"),
   { Engine, free } = require("../engine");
 const id = "00000000-0000-4000-8000-000000000001";
 for (const bind of [false, true])
-  for (const kind of ["brook", "juicity", "xhttp"])
+  for (const kind of ["brook", "juicity", "xhttp", "split"])
     test(
       kind +
         (bind ? " via physical relay" : "") +
@@ -27,7 +27,31 @@ for (const bind of [false, true])
         const remote = await free(),
           address = "127.0.0.1:" + remote;
         let server, link;
-        if (kind === "xhttp") {
+        let received = 0;
+        if (kind === "xhttp" || kind === "split") {
+          const net = require("node:net");
+          let downloadSettings;
+          if (kind === "split") {
+            const forward = net.createServer((client) => {
+              const upstream = net.connect(remote, "127.0.0.1");
+              client.on("error", () => upstream.destroy());
+              upstream.on("error", () => client.destroy());
+              client.on("close", () => upstream.destroy());
+              upstream.on("data", (chunk) => (received += chunk.length));
+              client.pipe(upstream).pipe(client);
+            });
+            await new Promise((resolve) =>
+              forward.listen(0, "127.0.0.1", resolve),
+            );
+            t.after(() => forward.close());
+            downloadSettings = {
+              network: "xhttp",
+              address: "127.0.0.1",
+              port: forward.address().port,
+              security: "none",
+              xhttpSettings: { path: "/nr", headers: { "X-Test": "download" } },
+            };
+          }
           server = spawn(
             "build/nr-xray",
             ["run", "-c", "stdin:", "-format", "json"],
@@ -73,6 +97,11 @@ for (const bind of [false, true])
             "?type=xhttp&path=%2Fnr&mode=packet-up&security=none&extra=" +
             encodeURIComponent(
               JSON.stringify({
+                downloadSettings,
+                noSSEHeader: true,
+                scMaxEachPostBytes: 1000000,
+                scMinPostsIntervalMs: "10-20",
+                scMaxBufferedPosts: 24,
                 headers: { "X-Test": "synthetic" },
                 xmux: { maxConnections: 2, hMaxRequestTimes: "20-40" },
               }),
@@ -204,6 +233,8 @@ for (const bind of [false, true])
           req.on("error", fail);
         });
         assert.equal(response, "local response");
+        if (kind === "split")
+          assert.ok(received > 0, "download endpoint received no reply");
         server.kill();
         await new Promise((r) => setTimeout(r, 150));
         // Verify the proxy rule was active, not a fallback to a direct socket.

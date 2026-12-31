@@ -30,7 +30,7 @@
 - Ссылки ss (SIP002 и старый Base64), ssr, vmess (Base64 JSON или UUID), vless, trojan, socks/socks5/socks5h, socks5s/socks5+tls, http, https, http2/http3 и naive+https/naive+quic, relay, hysteria, hysteria2/hy2, anytls, tuic, ssh (пароль), wg/wireguard, snell. VLESS поддерживает основные параметры Reality, Vision, WS и gRPC. HTTPS обозначает обычный HTTP-прокси с TLS. Для Naive используйте отдельный тип. Синтаксис и параметры различных провайдеров различаются. Поддерживается подмножество полей из profiles.js, неизвестные параметры могут игнорироваться. Не импортируйте непроверенные конфигурации.
 - Фактические соединения выполняет [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36). Тесты проверяют разбор, приём конфигураций ядром и передачу HTTP через локальный тестовый сервер. Подключения к живым провайдерам, системный режим на реальных ОС, Windows и Intel Mac не проверены.
 - Juicity принимает juicity:// с UUID, паролем, SNI, congestion_control и необязательным pinned_certchain_sha256. Без закрепления цепочки требуется действующий сертификат. Brook принимает brook://server, wsserver, wssserver, quicserver с паролем. Замена адреса, пользовательские CA и отключение проверки сертификата не поддерживаются. В режиме TUN клиент передаёт соединение внешнего транспорта на локальный TCP/UDP-ретранслятор Mihomo. Выход Physical привязан к исходному интерфейсу в обход пользовательских правил. Проверка на loopback не гарантирует работу на реальной сети.
-- XHTTP (splithttp) для VLESS, VMess и Trojan через отдельный [Xray-core v26.12.22](https://github.com/XTLS/Xray-core/tree/v26.12.22), MPL 2.0, см. native/Xray-LICENSE.txt. Базовые path, host, режимы auto, packet-up, stream-up и stream-one. Поддерживается часть headers и xmux. Не поддерживаются flow в XHTTP и downloadSettings. Готовые графы процессов провайдера не исполняются.
+- XHTTP (splithttp) для VLESS, VMess и Trojan через отдельный [Xray-core v26.12.22](https://github.com/XTLS/Xray-core/tree/v26.12.22), MPL 2.0, см. native/Xray-LICENSE.txt. Базовые path, host, режимы auto, packet-up, stream-up и stream-one. Поддерживается часть headers и xmux. Раздельный канал загрузки доступен с 0.8.0. Flow в XHTTP не поддерживается. Готовые графы процессов провайдера не исполняются.
 - Подробности и границы проверок в [матрице](COMPATIBILITY.md). Проект независим от разработчиков Shadowrocket.
 
 ## Перенос и восстановление
@@ -53,7 +53,7 @@ Go 1.27.5, Node.js 24+, npm, Xcode Command Line Tools, gh с доступом к
     npm start
     npm run build
 
-Для Intel замените darwin-arm64 на darwin-x64. Сборка использует SHA-256 для архивов Electron, Mihomo и Xray. Выходные файлы находятся в dist/0.7.0. Тест интерфейса использует временный профиль, подменяет шифрование и запрещает установку системного прокси.
+Для Intel замените darwin-arm64 на darwin-x64. Сборка использует SHA-256 для архивов Electron, Mihomo и Xray. Выходные файлы находятся в dist/0.8.0. Тест интерфейса использует временный профиль, подменяет шифрование и запрещает установку системного прокси.
 
 Отдельная команда npm run test:loopback требует OpenSSL и проверенных тестовых серверов для Apple Silicon в build/juicity-server и build/brook_darwin_arm64. Использованы официальные [Juicity v0.5.0](https://github.com/juicity/juicity/releases/tag/v0.5.0) и [Brook v20270101](https://github.com/txthinking/brook/releases/tag/v20270101). Серверы не входят в релиз.
 
@@ -114,6 +114,38 @@ xhttp-opts:
     hMaxRequestTimes: "20-40"
 ```
 
-Разрешены до 12 заголовков Accept-Language и ограниченное подмножество X-* по 512 печатных ASCII-символов. Исключены Host, Cookie, Authorization и ряд служебных X-заголовков. Заголовки попадут на сервер и в открытый экспорт. Не помещайте туда секреты. В xmux можно задать maxConcurrency либо maxConnections до 256, cMaxReuseTimes, hMaxRequestTimes, hMaxReusableSecs до 999999, включая диапазоны. hKeepAlivePeriod от −1 до 86400 целым числом. Отдельный downloadSettings отклоняется, так как требует самостоятельной проверки второго канала и его маршрута.
+Разрешены до 12 заголовков Accept-Language и ограниченное подмножество X-* по 512 печатных ASCII-символов. Исключены Host, Cookie, Authorization и ряд служебных X-заголовков. Заголовки попадут на сервер и в открытый экспорт. Не помещайте туда секреты. В xmux можно задать maxConcurrency либо maxConnections до 256, cMaxReuseTimes, hMaxRequestTimes, hMaxReusableSecs до 999999, включая диапазоны. hKeepAlivePeriod от −1 до 86400 целым числом. В 0.7.0 отдельный downloadSettings отклонялся. В 0.8.0 действуют условия ниже.
 
 Импорт стал строже. У незнакомых полей узла и параметров ссылок могут быть отклонены даже необязательные расширения. Известные причины показываются без значений, произвольные имена скрыты. Файл WireGuard поддерживает один адрес и минимальный набор полей Address, PrivateKey, PublicKey, PresharedKey, Endpoint. Параметры маршрутизации ОС не применяются. Глобальные настройки Clash вне proxies по-прежнему игнорируются. Это не полная проверка всех вложенных полей Mihomo.
+
+## Обновление приложения в 0.8.0
+
+При запуске NightRay один раз запрашивает 20 свежих публикаций [GitHub Releases](https://github.com/lilkirkuz/NightRay/releases) по HTTPS. GitHub видит сетевой адрес и User-Agent NightRay. Данные VPN, адреса подписок и HWID не передаются. Проверка не блокирует работу клиента. Учитываются обычные и предварительные выпуски с тегами vX.Y.Z. При наличии более новой версии на главной появляется кнопка. Повторная проверка доступна в «Настройки» → «О программе и обновления».
+
+По кнопке «Скачать установщик» клиент выбирает PKG или MSI для своей архитектуры, сверяет размер и SHA-256 по данным GitHub и показывает проверенный файл в новой подпапке загрузок. Если проверка не удалась, файл не предлагается для установки. Хэш из того же источника не заменяет подпись издателя. Запуск установщика ручной. Сохраните зашифрованную копию данных, отключите NightRay и закройте приложение перед установкой. На Mac PKG устанавливается в /Applications. Сборку из ZIP можно обновить отдельной распаковкой. В сборках до 0.8.0 автоматической проверки нет.
+
+## Раздельный XHTTP в 0.8.0
+
+В URI используется JSON в параметре extra. В YAML редактора сервера и экспорте используется блок xhttp-opts. Пример с вымышленным адресом
+
+```yaml
+xhttp-opts:
+  mode: packet-up
+  path: /nr
+  scMaxEachPostBytes: 1000000
+  scMinPostsIntervalMs: "10-20"
+  scMaxBufferedPosts: 24
+  noSSEHeader: true
+  downloadSettings:
+    network: xhttp
+    address: down.example.org
+    port: 443
+    security: tls
+    tlsSettings:
+      serverName: down.example.org
+      alpn: [h2]
+    xhttpSettings:
+      path: /nr
+```
+
+Второй канал требует совпадающий path, network xhttp, адрес, порт и security tls или reality. Поддержано подмножество tlsSettings и realitySettings. Для REALITY нужны serverName, fingerprint и ровно одно из publicKey или password, допускается shortId. Вложенные downloadSettings, stream-one, произвольные sockopt, пути к файлам и отключение проверки TLS запрещены. Без шифрования второй канал допускается только между двумя 127.0.0.1 на стенде. Фильтр частных IP применяется к буквальным адресам, доверяйте только проверенным источникам подписок. В режиме с физическим интерфейсом каждому направлению назначается отдельный локальный ретранслятор, сохраняющий Host и SNI.

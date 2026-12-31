@@ -100,7 +100,10 @@ function clean(p) {
       (p.alpn || p["client-fingerprint"])
     )
       throw new Unsupported("tls");
-    p["xhttp-opts"] = require("./xhttp").settings(p["xhttp-opts"] || {});
+    p["xhttp-opts"] = require("./xhttp").settings(
+      p["xhttp-opts"] || {},
+      p.server,
+    );
   } else if (transports.external(p)) transports.validate(p);
   const keys =
     "type server port xhttp-opts endpoint congestion pin username password uuid alterId cipher tls sni servername client-fingerprint reality-opts alpn network grpc-opts ws-opts h2-opts http-opts flow packet-encoding udp tfo obfs obfs-param protocol protocol-param auth-str auth up down obfs-password token congestion-controller ip ipv6 private-key public-key pre-shared-key mtu reserved dns version psk obfs-opts plugin plugin-opts ws mux fingerprint udp-over-tcp encryption".split(
@@ -379,7 +382,7 @@ function line(raw) {
       const extra = q.extra ? JSON.parse(q.extra) : {};
       if (!extra || typeof extra !== "object" || Array.isArray(extra))
         throw new Unsupported("extra");
-      only(extra, ["headers", "xmux", "xPaddingBytes", "noGRPCHeader"]);
+      only(extra, require("./xhttp").extras);
       p["xhttp-opts"] = {
         ...extra,
         path: q.path || "/",
@@ -498,7 +501,7 @@ async function update(source, request = fetch, identify) {
   const origin = subscription.address(source.url);
   const url = origin.href;
   const signal = AbortSignal.timeout(15000);
-  const headers = { "User-Agent": (!source.hwid && agent) || "NightRay/0.7.0" };
+  const headers = { "User-Agent": (!source.hwid && agent) || "NightRay/0.8.0" };
   if (source.hwid === true) {
     try {
       const value = identify(origin.origin);

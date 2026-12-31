@@ -196,3 +196,73 @@ test("loopback HTTPS verifies the certificate and sends HEAD only inside CONNECT
   assert.equal((await probe()).status, 204);
   assert.deepEqual(seen, [["HEAD", "fixture.example", "/ok"]]);
 });
+
+test("split XHTTP preserves Host and SNI on a separate physical relay, validates TLS and REALITY in Xray", () => {
+  const base = {
+    network: "xhttp",
+    address: "down.example.org",
+    port: 8443,
+    xhttpSettings: { path: "/", headers: { "X-Test": "demo" } },
+  };
+  for (const auth of [
+    {
+      security: "tls",
+      tlsSettings: {
+        serverName: "cdn.example.org",
+        alpn: ["h2"],
+        fingerprint: "chrome",
+      },
+    },
+    {
+      security: "reality",
+      realitySettings: {
+        serverName: "cdn.example.org",
+        publicKey: Buffer.alloc(32, 7).toString("base64url"),
+        shortId: "01ab",
+        fingerprint: "chrome",
+      },
+    },
+  ]) {
+    const extra = {
+      downloadSettings: { ...base, ...auth },
+      scMaxEachPostBytes: "1000000-2000000",
+      noSSEHeader: true,
+    };
+    const p = parse(uri(extra)).nodes[0];
+    assert.deepEqual(parse(YAML.stringify({ proxies: [p] })).nodes[0], p);
+    assert.throws(() => options(p, 17001, 17002), /downloadSettings/);
+    const config = options(p, 17001, 17002, 17003);
+    const down =
+      config.outbounds[0].streamSettings.xhttpSettings.downloadSettings;
+    assert.equal(down.port, 17003);
+    assert.equal(down.address, "127.0.0.1");
+    assert.equal(down.xhttpSettings.host, "cdn.example.org");
+    assert.equal(
+      (down.tlsSettings || down.realitySettings).serverName,
+      "cdn.example.org",
+    );
+    assert.equal(p["xhttp-opts"].downloadSettings.address, base.address);
+    execFileSync(
+      "build/nr-xray",
+      ["run", "-test", "-format", "json", "-c", "stdin:"],
+      { input: JSON.stringify(config), stdio: ["pipe", "ignore", "ignore"] },
+    );
+  }
+  const good = { ...base, security: "tls" };
+  for (const patch of [
+    { security: "none" },
+    { address: "127.0.0.1" },
+    { network: "tcp" },
+    { port: 0 },
+    { sockopt: {} },
+    { tlsSettings: { allowInsecure: true } },
+    { xhttpSettings: { downloadSettings: good } },
+    { xhttpSettings: { path: "/other" } },
+  ])
+    assert.throws(() =>
+      parse(uri({ downloadSettings: { ...good, ...patch } })),
+    );
+  assert.throws(() =>
+    parse(uri({ downloadSettings: good }) + "&mode=stream-one"),
+  );
+});

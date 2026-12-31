@@ -92,6 +92,14 @@ async function run() {
       await page.locator("article .row").first().textContent(),
       "NightRay" + actual[2],
     );
+    if (process.env.NR_VERIFY_RELEASE === "1") {
+      await page
+        .locator("#releaseState")
+        .filter({ hasText: "Установлена последняя версия" })
+        .waitFor({ timeout: 13500 });
+      await page.screenshot({ path: "build/installed08.png" });
+      console.log("Public GitHub startup check OK");
+    }
     assert.deepEqual(errors, []);
     assert.equal(fs.existsSync(path.join(temp, "profiles.bin")), false);
     console.log(target, actual[2], "packaged launch + pages + defaults OK");

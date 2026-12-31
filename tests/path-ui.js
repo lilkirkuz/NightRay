@@ -107,6 +107,13 @@ async function run() {
           JSON.stringify({
             headers: { "X-Test": "demo" },
             xmux: { maxConnections: 2 },
+            downloadSettings: {
+              network: "xhttp",
+              address: "down.example.org",
+              port: 443,
+              security: "tls",
+              xhttpSettings: { path: "/" },
+            },
           }),
         ),
     );
@@ -128,6 +135,10 @@ async function run() {
       .parse(fs.readFileSync(path.join(dir, "test.nray"), "utf8"))
       .nodes.at(-1);
     assert.equal(node["xhttp-opts"].xmux.maxConnections, 3);
+    assert.equal(
+      node["xhttp-opts"].downloadSettings.address,
+      "down.example.org",
+    );
     assert.equal(node["xhttp-opts"].headers["X-Test"], "demo");
     console.log("XHTTP import, edit and export verified");
     console.log(
